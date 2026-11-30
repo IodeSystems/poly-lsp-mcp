@@ -577,3 +577,138 @@ func TestQueryHelpDocumentsNewForms(t *testing.T) {
 		t.Errorf("? reference missing min(length) aggregate")
 	}
 }
+
+// F16: a budget-exhausted query's --json document carries partial:true as
+// the FIRST key (not a key among the rest), omits returned and total,
+// and carries totalMatchesAtLeast with the floor on the true count. The
+// document is not readable as a complete answer — and, with the floor,
+// not as zero.
+func TestBudgetExhaustedEmitsPartialContract(t *testing.T) {
+	s := startGraph(t)
+	defer s.close()
+
+	var out bytes.Buffer
+	// 50ops trips the edge element mid-walk: a blow with rows in hand,
+	// the shape the partial contract exists for.
+	err := s.srv.QueryJSON(`func::in.call{1,3}`, 0, 0, "50ops", &out)
+	if err != nil {
+		t.Fatalf("QueryJSON: %v", err)
+	}
+	raw := out.String()
+
+	// partial:true must be the FIRST key — not just present.
+	if !strings.HasPrefix(raw, `{"partial": true`) {
+		t.Fatalf("partial:true must be the first key; got prefix %q", raw[:min(60, len(raw))])
+	}
+
+	// returned and total must be omitted — a bare number in the total slot
+	// on a partial result reads as a claim of exactly that many.
+	if strings.Contains(raw, `"returned"`) {
+		t.Errorf("partial result must omit `returned`; got:\n%s", raw)
+	}
+	if strings.Contains(raw, `"total"`) {
+		t.Errorf("partial result must omit `total`; got:\n%s", raw)
+	}
+
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatalf("not a JSON document: %v\n%s", err, raw)
+	}
+
+	// The full document, byte-for-byte: partial first, the remaining keys at
+	// the same two-space indent, no near-blank line before the closing brace.
+	// Rebuilt independently of the code under test — a formatting regression
+	// in the hand-assembly (extra indent level, spurious blank line) changes
+	// the bytes and fails here even when the prefix and key checks above pass.
+	innerDoc, err := json.MarshalIndent(map[string]any{
+		"matches":             m["matches"],
+		"offset":              m["offset"],
+		"truncated":           m["truncated"],
+		"budgetExceeded":      m["budgetExceeded"],
+		"timedOut":            m["timedOut"],
+		"totalMatchesAtLeast": m["totalMatchesAtLeast"],
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(string(innerDoc), "\n"), "{"), "}")
+	lines := strings.Split(body, "\n")[1:]
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	want := `{"partial": true,` + "\n" + strings.Join(lines, "\n") + "\n}\n"
+	if raw != want {
+		t.Errorf("partial --json is not the expected byte-for-byte document:\n--- got ---\n%s--- want ---\n%s", raw, want)
+	}
+
+	// totalMatchesAtLeast carries the floor on the true count.
+	floor, ok := m["totalMatchesAtLeast"].(string)
+	if !ok || !strings.HasPrefix(floor, ">") {
+		t.Errorf("totalMatchesAtLeast must carry a floor starting with '>'; got %v", m["totalMatchesAtLeast"])
+	}
+
+	// matches carries exactly the rows returned so far: an array, and the
+	// budget did stop the walk (otherwise there is no partial contract to
+	// see).
+	matches, ok := m["matches"].([]any)
+	if !ok {
+		t.Fatalf("matches must be an array; got %v", m["matches"])
+	}
+	if len(matches) == 0 {
+		t.Errorf("a blow that returned no rows proves nothing about the contract; got:\n%s", raw)
+	}
+	if v, _ := m["truncated"].(bool); !v {
+		t.Error("truncated must be true on a budget-exhausted result")
+	}
+}
+
+// F16: a budget-completed query's --json document is byte-for-byte what F1
+// answers today — no partial key anywhere in it.
+func TestBudgetCompletedUnchanged(t *testing.T) {
+	s := startGraph(t)
+	defer s.close()
+
+	var out bytes.Buffer
+	err := s.srv.QueryJSON(`func::in.call{1,3}`, 0, 0, "5000000ops", &out)
+	if err != nil {
+		t.Fatalf("QueryJSON: %v", err)
+	}
+	raw := out.String()
+
+	// Byte-for-byte F1: rebuild the document the way the completed path
+	// builds it — the same map, the same encoder settings writeJSONDoc
+	// uses — from the rows the query returned, and compare bytes.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatalf("not a JSON document: %v\n%s", err, raw)
+	}
+	wantDoc, err := json.MarshalIndent(map[string]any{
+		"matches":        m["matches"],
+		"returned":       m["returned"],
+		"total":          m["total"],
+		"offset":         m["offset"],
+		"truncated":      m["truncated"],
+		"budgetExceeded": m["budgetExceeded"],
+		"timedOut":       m["timedOut"],
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw != string(wantDoc)+"\n" {
+		t.Errorf("completed --json is not byte-for-byte F1's:\n--- got ---\n%s--- want ---\n%s", raw, wantDoc)
+	}
+
+	// And no partial key: the key set IS F1's completed key set.
+	wantKeys := []string{"budgetExceeded", "matches", "offset", "returned", "timedOut", "total", "truncated"}
+	if len(m) != len(wantKeys) {
+		t.Errorf("completed result has %d keys, want exactly %d (%v); got:\n%s", len(m), len(wantKeys), wantKeys, raw)
+	}
+	for _, k := range wantKeys {
+		if _, ok := m[k]; !ok {
+			t.Errorf("completed result must carry %q; got keys %v", k, m)
+		}
+	}
+	if _, ok := m["partial"]; ok {
+		t.Errorf("completed result must carry no partial key; got:\n%s", raw)
+	}
+}

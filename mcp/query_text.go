@@ -296,6 +296,42 @@ func (s *Server) queryJSON(sess sessionID, selector string, limit, offset int, b
 			matches = append(matches, m)
 		}
 	}
+	// The partial-result contract: a budget-exhausted query emits
+	// partial:true as the FIRST key, not a key among the rest, so a
+	// reader cannot parse the document as a complete answer. `returned`
+	// and `total` are omitted — on a partial result `total` is a floor,
+	// not a count, and a bare number there reads as a claim of exactly
+	// that many; totalMatchesAtLeast carries the floor instead.
+	if e.workExceeded {
+		doc, err := json.MarshalIndent(map[string]any{
+			"matches":             matches,
+			"offset":              offset,
+			"truncated":           true,
+			"budgetExceeded":      true,
+			"timedOut":            e.timedOut,
+			"totalMatchesAtLeast": ">" + commaInt(total),
+		}, "", "  ")
+		if err != nil {
+			return err
+		}
+		// A map marshals with its keys sorted alphabetically, and
+		// "partial" sorts after "matches" — the first-key position is the
+		// point of the contract, so the document is assembled by hand:
+		// partial, a comma, then the rest of the indented document.
+		// MarshalIndent's output already carries the inner keys at two
+		// spaces under the top brace; stripping the top brace leaves a
+		// leading and a trailing empty line, which are dropped before
+		// partial is spliced in at the same level.
+		inner := strings.TrimSuffix(string(doc), "\n")
+		body := strings.TrimSuffix(strings.TrimPrefix(inner, "{"), "}")
+		lines := strings.Split(body, "\n")
+		lines = lines[1:]
+		if n := len(lines); n > 0 && lines[n-1] == "" {
+			lines = lines[:n-1]
+		}
+		_, err = fmt.Fprint(w, `{"partial": true,`+"\n"+strings.Join(lines, "\n")+"\n}\n")
+		return err
+	}
 	// total is a floor, not a count, when the budget stopped the walk:
 	// budgetExceeded says which one a caller is holding.
 	return writeJSONDoc(w, map[string]any{

@@ -111,6 +111,70 @@ ground; the most verbose variant did worse (more grep scaffolding).
   the declaration, so rename does not pin on a keyword. `deinit` is class
   `ctor` (C++ files its destructors the same way).
 
+### Query-wide scope: the `:with(...)` prelude (design pass)
+
+Carl's sketch (2026-07-17), prior art CSS `@scope`, SQL `WITH`: a prelude
+installing query-wide scope state, e.g. `:with(project.go)` or `:with(libs)`.
+There is no query-wide scope in the language today — language classes
+(`file.go`) cover the per-compound case, and `:with` is a different shape
+that needs its own design. This section records the design decisions; the
+public syntax is Carl's to fix (open questions at the end).
+
+- **Subtree-as-root semantics (settled).** `:with(libs)` filters the project
+  node's children to what lies under `libs/`; `:root` still matches
+  `e.project`. The scope changes what the root's children are, not the root's
+  identity. Implementation axis: `buildTreeFor` (`mcp/query.go:727`) already
+  synthesizes the project node and walks the workspace into file nodes, so
+  the scope is a prune at walk time, before evaluation. The address space is
+  untouched — nodes under the scope keep their workspace-relative paths, so
+  the "a workspace path is an id" rule and paste-back hold inside scope.
+
+- **What does not change (the CSS `@scope` shape).** `@scope` changes what
+  the scoping root's children are, not what the scoping root is; `:with` is
+  the same move. So `:root` matching (the `collectMatches` comparison against
+  the project node, `mcp/query.go:5115`) is untouched, `:root > *` then
+  enumerates the filtered children — that is the feature, not a break — and
+  relTop re-anchoring keeps anchoring at the unchanged root. No new code path
+  for any of these; the filter flows through the existing walk.
+
+- **Composition with language classes.** Language classes
+  (`languageClassAliases`, `mcp/query.go:1991`) are a per-compound predicate
+  on nodes; `:with(project.go)` is the same predicate applied at tree build.
+  One alias table, two call sites: scope narrows the tree, classes test the
+  nodes in it, and a compound class inside scope stays consistent with it.
+
+- **Ownership domains: the driving use case.** This file's Ownership domains
+  section decides (Carl) that "crossing into libraries is opt-in; the default
+  stays workspace-bounded", and that `treeNode.domain` (`""` = owned,
+  `"external"`) is the axis that gates mutation and budget. `:with(libs)` is
+  that opt-in expressed as query state: the scope filter applies over owned
+  nodes only and must not relabel an external stub (`domain: external`,
+  `[not indexed]`) as in-scope.
+
+- **Cost model.** Scope prunes the walk before evaluation, so a scoped query
+  is cheaper than the same query with a per-compound path filter — budget
+  accounting (`Nops` / `Nms`) sees the pruned tree. This keeps the promise
+  that scope is the cheapest way to say "only here", preserving the
+  predictable-cost position rather than taxing every query.
+
+- **Syntax placement.** `:with(...)` is consumed once before the selector
+  parse, riding the existing `splitExplain` split (`mcp/query.go:4053`,
+  called at the three entry points `mcp/modern.go:293`,
+  `mcp/query_text.go:81` and `:240`) — the same place `:explain` is split
+  off. It is not part of the compound grammar, so no selector element changes
+  meaning.
+
+Open questions for Carl (public syntax is his to fix):
+
+1. Token shape: `:with(...)` vs a bare `with(...)` vs a path-prefix sugar;
+   and whether the argument is one scope or a list.
+2. What a scope accepts: subtree path, language class, or ownership domain —
+   all three, and how they combine inside one `:with`.
+3. Behavior on an unknown or empty scope: refuse the query with a hint, or
+   fall back to the whole workspace.
+4. Whether `:explain` / `:root` output reports the installed scope, given
+   the "fields, not prose" rule.
+
 ## Budgets
 
 - Query `budget` carries a unit: `Nops` (deterministic work units) or `Nms`

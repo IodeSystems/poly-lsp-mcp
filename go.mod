@@ -1,6 +1,6 @@
 module github.com/iodesystems/poly-lsp-mcp
 
-go 1.26.2
+go 1.27.5
 
 require (
 	github.com/danielgtaylor/huma/v2 v2.40.0

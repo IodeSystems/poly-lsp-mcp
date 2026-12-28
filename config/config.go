@@ -295,6 +295,21 @@ func Default() *Config {
 				Extensions: []string{"xml"},
 				TreeSitter: "xml",
 			},
+			{
+				// Storyboard / XIB: Interface Builder XML, but NOT the
+				// xml language. A storyboard puts key= on almost every
+				// element (key="view", key="frame", …), so XMLExtractor
+				// would add hundreds of junk nodes; symbols'
+				// StoryboardExtractor indexes only the Swift-facing
+				// names (customClass, outlet property, action
+				// selector). TreeSitter: "xml" is required to pass
+				// Build's LSP-or-TreeSitter validation, mirroring the
+				// xml entry — its grammar lookup is nil and FileSymbols
+				// special-cases it before segment.Walk, as for xml.
+				Name:       "storyboard",
+				Extensions: []string{"storyboard", "xib"},
+				TreeSitter: "xml",
+			},
 		},
 	}
 }

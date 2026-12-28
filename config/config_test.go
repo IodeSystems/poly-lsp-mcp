@@ -13,16 +13,18 @@ func TestDefaultBuilds(t *testing.T) {
 		t.Fatalf("Default().Build(): %v", err)
 	}
 	cases := map[string]string{
-		"go":       "go",
-		".go":      "go",
-		"GO":       "go",
-		"ts":       "typescript",
-		"tsx":      "typescript",
-		"py":       "python",
-		"md":       "markdown",
-		"markdown": "markdown",
-		"yml":      "yaml",
-		"json":     "json",
+		"go":         "go",
+		".go":        "go",
+		"GO":         "go",
+		"ts":         "typescript",
+		"tsx":        "typescript",
+		"py":         "python",
+		"md":         "markdown",
+		"markdown":   "markdown",
+		"yml":        "yaml",
+		"json":       "json",
+		"storyboard": "storyboard",
+		"xib":        "storyboard",
 	}
 	for ext, want := range cases {
 		got := r.LookupByExt(ext)
@@ -47,7 +49,7 @@ func TestLanguagesReturnsRegistrationOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"go", "typescript", "python", "markdown", "yaml", "json", "sql", "proto", "graphql", "java", "kotlin", "groovy", "c", "cpp", "swift", "xml"}
+	want := []string{"go", "typescript", "python", "markdown", "yaml", "json", "sql", "proto", "graphql", "java", "kotlin", "groovy", "c", "cpp", "swift", "xml", "storyboard"}
 	got := r.Languages()
 	if len(got) != len(want) {
 		t.Fatalf("len = %d, want %d", len(got), len(want))

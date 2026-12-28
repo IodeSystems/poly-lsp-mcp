@@ -807,6 +807,11 @@ var defaultExtractors = map[string]Extractor{
 	// under android:/layout_*/match_parent noise (331 hits vs 33 on one
 	// layout). See XMLExtractor for why encoding/xml and not the html grammar.
 	"xml": XMLExtractor{},
+	// Storyboard (.storyboard / .xib) gets its own extractor, not
+	// XMLExtractor: it indexes only the names that reach Swift code —
+	// customClass, <outlet property=…> and <action selector=…> — and
+	// nothing else. See StoryboardExtractor.
+	"storyboard": StoryboardExtractor{},
 	// Markdown indexes HEADINGS, fenced code and inline code spans only,
 	// not prose — see MarkdownExtractor for the measurements behind it.
 	"markdown": &MarkdownExtractor{},

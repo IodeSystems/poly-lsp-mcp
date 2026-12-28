@@ -535,11 +535,11 @@ func TestDoctorReportsDaemonYAMLSettings(t *testing.T) {
 		byKey[s.Key] = s
 	}
 	for key, want := range map[string]daemon.EffectiveSetting{
-		"idle_roots_mb":     {"idle_roots_mb", "idle-roots-mb", "42", "flag"},
-		"lsp_idle_stop":     {"lsp_idle_stop", "lsp-idle-stop", "1m0s", "flag"},
-		"idle_exit":         {"idle_exit", "idle-exit", "2h0m0s", "daemon.yaml"},
-		"lsp_max_children":  {"lsp_max_children", "lsp-max-children", "7", "daemon.yaml"},
-		"index_concurrency": {"index_concurrency", "index-concurrency", "1", "default"},
+		"idle_roots_mb":     {Key: "idle_roots_mb", Flag: "idle-roots-mb", Value: "42", Source: "flag"},
+		"lsp_idle_stop":     {Key: "lsp_idle_stop", Flag: "lsp-idle-stop", Value: "1m0s", Source: "flag"},
+		"idle_exit":         {Key: "idle_exit", Flag: "idle-exit", Value: "2h0m0s", Source: "daemon.yaml"},
+		"lsp_max_children":  {Key: "lsp_max_children", Flag: "lsp-max-children", Value: "7", Source: "daemon.yaml"},
+		"index_concurrency": {Key: "index_concurrency", Flag: "index-concurrency", Value: "1", Source: "default"},
 	} {
 		if got := byKey[key]; got != want {
 			t.Errorf("daemonYamlSettings[%s] = %+v, want %+v", key, got, want)

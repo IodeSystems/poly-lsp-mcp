@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -27,6 +28,14 @@ import (
 // no vendored XML grammar, and the html grammar mis-parses dotted tag
 // names and entities. The decoder settings mirror XMLExtractor's so a
 // malformed tail loses only the names after it.
+// plainIdentRe is stricter than xmlsymbols' identOnlyRe: a storyboard
+// site must carry the plain Swift name (the declaration's name), so a
+// dotted value like customClass="MyApp.ViewController" — a qualified
+// name that no class[name=…] query on the plain name would match — is
+// not indexed. Qualification belongs in customModule, which is read
+// but never indexed.
+var plainIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 type StoryboardExtractor struct{}
 
 func (StoryboardExtractor) Extract(content []byte) []Hit {
@@ -63,9 +72,9 @@ func (StoryboardExtractor) Extract(content []byte) []Hit {
 			}
 			var name string
 			switch {
-			case a.Name.Local == "customClass" && identOnlyRe.MatchString(val):
+			case a.Name.Local == "customClass" && plainIdentRe.MatchString(val):
 				name = val
-			case se.Name.Local == "outlet" && a.Name.Local == "property" && identOnlyRe.MatchString(val):
+			case se.Name.Local == "outlet" && a.Name.Local == "property" && plainIdentRe.MatchString(val):
 				name = val
 			case se.Name.Local == "action" && a.Name.Local == "selector":
 				// "tap:" and "update(_:with:)" both name the method
@@ -102,7 +111,7 @@ func selectorFirstSegment(selector string) (string, bool) {
 	if idx := strings.IndexAny(selector, ":("); idx >= 0 {
 		selector = selector[:idx]
 	}
-	if !identOnlyRe.MatchString(selector) {
+	if !plainIdentRe.MatchString(selector) {
 		return "", false
 	}
 	return selector, true

@@ -100,6 +100,38 @@ func TestStoryboardExtractorSelectorFirstSegmentOnly(t *testing.T) {
 	}
 }
 
+// A dotted value is a qualified name, not the plain Swift name the
+// index joins on (class[name=ViewController]); indexing it would
+// create a site that can never match the declaration. Plain names in
+// the same file must still index.
+func TestStoryboardExtractorRejectsQualifiedNames(t *testing.T) {
+	src := []byte(`<document>
+    <viewController customClass="MyApp.ViewController">
+        <connections>
+            <outlet property="foo.bar"/>
+            <action selector="foo.bar:"/>
+            <outlet property="plainOutlet"/>
+            <action selector="plainAction:"/>
+        </connections>
+    </viewController>
+</document>`)
+
+	got := names(StoryboardExtractor{}.Extract(src))
+	for _, want := range []string{"plainOutlet", "plainAction"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing plain %q; got %v", want, keys(got))
+		}
+	}
+	for _, unwanted := range []string{"MyApp.ViewController", "foo.bar"} {
+		if _, ok := got[unwanted]; ok {
+			t.Errorf("indexed qualified name %q; got %v", unwanted, keys(got))
+		}
+	}
+	if len(got) != 2 {
+		t.Errorf("got %d hits %v, want exactly 2 plain names", len(got), got)
+	}
+}
+
 // Malformed / truncated XML must yield what it can rather than nothing.
 func TestStoryboardExtractorTolerantOfMalformed(t *testing.T) {
 	src := []byte(`<document>

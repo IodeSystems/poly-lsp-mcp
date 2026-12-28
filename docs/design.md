@@ -219,10 +219,11 @@ Open questions for Carl (public syntax is his to fix):
   bounds parallel builds, so one multi-repo open cannot take every core.
 - iOS trees: `Pods`, `Carthage`, `.build`, `.swiftpm`, `DerivedData`,
   `xcuserdata` and `*.xcassets` are skip dirs (vendored, generated, per-user,
-  or one `Contents.json` per image). `.xcodeproj` contents and
-  `.storyboard` / `.xib` have no registered extension and are not indexed;
-  linking a storyboard's `customClass` / outlets to Swift is an aw4 issue
-  (the XML extractor would read every `key=` attribute as a name).
+  or one `Contents.json` per image). `.xcodeproj` contents are not
+  indexed. `.storyboard` / `.xib` are indexed under their own `storyboard` language
+  by a dedicated extractor that takes only `customClass`, outlet
+  `property` and action `selector` — the XML extractor would read every
+  `key=` attribute as a name.
 - Python tool trees: `.venv`, `venv`, `.tox`, `site-packages` and `.eggs`
   are skip dirs (a virtualenv is vendored third-party, often 15x the
   first-party lines; `site-packages` and `.eggs` are listed because

@@ -83,7 +83,9 @@ Notes worth knowing before you rely on them:
   the toolchain version and says so.
 - **iOS trees:** `Pods/`, `Carthage/`, `.build/`, `.swiftpm/`, `DerivedData/`,
   `xcuserdata/` and `*.xcassets/` are skipped like `node_modules`.
-  `.xcodeproj` internals and `.storyboard` / `.xib` are not indexed.
+  `.xcodeproj` internals are not indexed. `.storyboard` / `.xib` are
+  indexed for their Swift-facing names only (`customClass`, outlet
+  `property`, action `selector`).
 
 Languages, extensions and child-LSP commands are all overridable in
 `poly-lsp-mcp.yaml`.

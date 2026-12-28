@@ -304,8 +304,11 @@ func Default() *Config {
 				// names (customClass, outlet property, action
 				// selector). TreeSitter: "xml" is required to pass
 				// Build's LSP-or-TreeSitter validation, mirroring the
-				// xml entry — its grammar lookup is nil and FileSymbols
-				// special-cases it before segment.Walk, as for xml.
+				// xml entry. The lexical index dispatches on the
+				// language name via symbols.DefaultExtractor, so
+				// "storyboard" reaches StoryboardExtractor; FileSymbols
+				// has no grammar walk for it (as for yaml/json, callers
+				// fall back to a whole-file entry).
 				Name:       "storyboard",
 				Extensions: []string{"storyboard", "xib"},
 				TreeSitter: "xml",

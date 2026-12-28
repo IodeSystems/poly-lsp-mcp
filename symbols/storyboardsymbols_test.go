@@ -1,6 +1,8 @@
 package symbols
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/iodesystems/poly-lsp-mcp/config"
@@ -163,5 +165,60 @@ func TestStoryboardLanguageRegistration(t *testing.T) {
 	}
 	if _, ok := DefaultExtractor("storyboard").(StoryboardExtractor); !ok {
 		t.Errorf("DefaultExtractor(%q) = %T, want StoryboardExtractor", "storyboard", DefaultExtractor("storyboard"))
+	}
+}
+
+// The F29 composition: a Swift declaration and a storyboard naming it
+// land in one Build, so Lookup("ViewController") has a storyboard site
+// (the lexical edge a class[name=ViewController]::in query follows),
+// while the key=/id= noise around it lands nowhere.
+func TestStoryboardBuildIndexesStoryboardAsSwiftReference(t *testing.T) {
+	dir := t.TempDir()
+	swift := "class ViewController {}\n"
+	if err := os.WriteFile(filepath.Join(dir, "ViewController.swift"), []byte(swift), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storyboard := `<document>
+    <viewController id="BYZ-38-t0r" customClass="ViewController" customModule="MyApp">
+        <view key="view" id="8bC-Xj-8qe">
+            <rect key="frame"/>
+        </view>
+        <connections>
+            <outlet property="label" destination="label1" id="outlet1"/>
+            <action selector="tap:" destination="BYZ-38-t0r" id="action1"/>
+        </connections>
+    </viewController>
+</document>`
+	if err := os.WriteFile(filepath.Join(dir, "Main.storyboard"), []byte(storyboard), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := config.Default().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := Build(dir, reg)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	want := filepath.Join(dir, "Main.storyboard")
+	for _, name := range []string{"ViewController", "label", "tap"} {
+		found := false
+		for _, s := range idx.Lookup(name) {
+			if s.File == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Lookup(%q) has no storyboard site; sites = %v", name, idx.Lookup(name))
+		}
+	}
+	for _, junk := range []string{"view", "frame", "BYZ-38-t0r", "MyApp", "label1"} {
+		for _, s := range idx.Lookup(junk) {
+			if s.File == want {
+				t.Errorf("Lookup(%q) has storyboard site %v, want none (junk name)", junk, s)
+			}
+		}
 	}
 }

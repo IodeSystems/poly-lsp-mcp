@@ -423,6 +423,7 @@ func statusCmd() *cobra.Command {
 			}
 			if len(files) == 0 {
 				fmt.Fprintf(os.Stderr, "no running poly-lsp-mcp process has written status (looked in %s)\n", dir)
+				printStatusDaemonYAMLSettings()
 				return nil
 			}
 			// A process from before the version field shows "-".
@@ -463,12 +464,27 @@ func statusCmd() *cobra.Command {
 				}
 				fmt.Printf("\n%d %s\n%s", f.PID, f.Root, rep.Text())
 			}
+			printStatusDaemonYAMLSettings()
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the status files as one JSON array")
 	daemonHome = daemonHomeFlag(cmd.Flags())
 	return cmd
+}
+
+// printStatusDaemonYAMLSettings prints the effective daemon.yaml
+// settings (flag / daemon.yaml / default) after the fleet table, naming
+// the file when present. --json keeps its status-files array shape.
+func printStatusDaemonYAMLSettings() {
+	path, rows, advisories := loadDaemonYAMLSettings()
+	for _, a := range advisories {
+		fmt.Fprintf(os.Stderr, "note %s\n", a)
+	}
+	if len(rows) > 0 {
+		fmt.Println()
+		printDaemonYAMLSettings("", path, rows)
+	}
 }
 
 // activityCols renders a status file's activity as the ACTIVITY and

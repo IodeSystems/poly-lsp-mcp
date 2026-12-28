@@ -66,6 +66,12 @@ type doctorReport struct {
 	// DaemonIdleCap bounds the client-less ones (bytes, < 0 none).
 	DaemonRoots   []daemon.RootStat `json:"daemonRoots,omitempty"`
 	DaemonIdleCap *int64            `json:"daemonIdleRootsCap,omitempty"`
+	// DaemonYaml is <daemon home>/daemon.yaml, only when the file exists.
+	// DaemonYamlSettings is the effective value of each daemon.yaml
+	// setting with its source (flag / daemon.yaml / default), computed
+	// from the running daemon's recorded Args when one is live.
+	DaemonYaml         string                    `json:"daemonYaml,omitempty"`
+	DaemonYamlSettings []daemon.EffectiveSetting `json:"daemonYamlSettings,omitempty"`
 	// UpgradeFailures are the builds a daemon upgrade failed to; PrevExe
 	// the binary kept from before the last upgrade.
 	UpgradeFailures map[string]daemon.UpgradeFailure `json:"upgradeFailures,omitempty"`
@@ -291,6 +297,12 @@ checkout named by LSP_REBUILD_PATH). --no-update-check skips it.`,
 					rep.PrevExe, st.ModTime().Format(time.RFC3339), rep.PrevExe))
 			}
 
+			// Effective daemon.yaml settings: flag values recorded in
+			// daemon.json for a live daemon, else file and defaults alone.
+			yamlPath, yamlRows, yamlAdvisories := loadDaemonYAMLSettings()
+			rep.DaemonYaml, rep.DaemonYamlSettings = yamlPath, yamlRows
+			rep.Advisories = append(rep.Advisories, yamlAdvisories...)
+
 			// Last: it is the only step that waits on the network.
 			if !noUpdate {
 				rep.Update = newUpdateChecker().check(classifyBuild(readBuildInfo()))
@@ -340,6 +352,9 @@ func printDoctor(r doctorReport) {
 	}
 	if len(r.DaemonRoots) > 0 && r.DaemonIdleCap != nil && *r.DaemonIdleCap >= 0 {
 		fmt.Printf("          client-less roots ~%.1f of %d MiB (--idle-roots-mb)\n", float64(idle)/(1<<20), *r.DaemonIdleCap>>20)
+	}
+	if len(r.DaemonYamlSettings) > 0 {
+		printDaemonYAMLSettings("          ", r.DaemonYaml, r.DaemonYamlSettings)
 	}
 	if r.Update != nil {
 		fmt.Printf("update    %s\n", r.Update.text())
@@ -469,6 +484,49 @@ func probeVersion(path string, args []string) string {
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	return line
+}
+
+// loadDaemonYAMLSettings loads <daemon home>/daemon.yaml and computes
+// the effective settings, from a live daemon's recorded Args when one
+// is recorded (same PidAlive guard as doctor's DaemonConfig), otherwise
+// from the file and defaults alone. The path is returned only when the
+// file exists; a malformed file yields rows from flags/defaults only.
+func loadDaemonYAMLSettings() (string, []daemon.EffectiveSetting, []string) {
+	var flagArgs []string
+	if st, ok := daemon.ReadState(); ok && daemon.PidAlive(st.PID) {
+		flagArgs = st.Args
+	}
+	var path string
+	if _, err := os.Stat(daemon.DaemonConfigPath()); err == nil {
+		path = daemon.DaemonConfigPath()
+	}
+	cfg, rejected, err := daemon.LoadDaemonYAML(daemon.DaemonConfigPath())
+	var advisories []string
+	if err != nil {
+		advisories = append(advisories, fmt.Sprintf("daemon.yaml %s: %v; the daemon starts with defaults for file settings", daemon.DaemonConfigPath(), err))
+		cfg = nil
+	}
+	for _, k := range rejected {
+		advisories = append(advisories, fmt.Sprintf("daemon.yaml %s: rejecting %q: daemon.yaml holds only daemon-level lifetime settings", daemon.DaemonConfigPath(), k))
+	}
+	rows, err := daemon.EffectiveDaemonSettings(flagArgs, cfg)
+	if err != nil {
+		return path, nil, append(advisories, fmt.Sprintf("daemon.yaml %s: %v", daemon.DaemonConfigPath(), err))
+	}
+	return path, rows, advisories
+}
+
+// printDaemonYAMLSettings prints the effective daemon.yaml settings
+// with their source, naming the file when present.
+func printDaemonYAMLSettings(prefix, path string, rows []daemon.EffectiveSetting) {
+	if path != "" {
+		fmt.Printf("%sdaemon config %s\n", prefix, path)
+	} else {
+		fmt.Printf("%sdaemon config (no daemon.yaml)\n", prefix)
+	}
+	for _, r := range rows {
+		fmt.Printf("%s  %s (--%s) = %s (%s)\n", prefix, r.Key, r.Flag, r.Value, r.Source)
+	}
 }
 
 // daemonConfigOf says which config a daemon started with args loaded (see

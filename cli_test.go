@@ -499,3 +499,71 @@ func TestLifecycleDefaults(t *testing.T) {
 		}
 	}
 }
+
+// doctor reports the effective daemon.yaml settings with their source:
+// a flag recorded in daemon.json wins over the file, the file over the
+// built-in default, and names daemon.yaml when it exists.
+func TestDoctorReportsDaemonYAMLSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(daemon.HomeEnv, home)
+	if err := os.WriteFile(daemon.DaemonConfigPath(), []byte("idle_exit: 2h\nlsp_max_children: 7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := daemon.State{PID: os.Getpid(), Socket: "/nowhere", Args: []string{"--idle-roots-mb=42", "--lsp-idle-stop=1m0s"}}
+	b, _ := json.Marshal(st)
+	if err := os.WriteFile(daemon.StatePath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := newRoot()
+	root.SetArgs([]string{"doctor", "--root", t.TempDir(), "--json"})
+	stdout := os.Stdout
+	r, w, _ := os.Pipe()
+	os.Stdout = w
+	_ = root.Execute()
+	w.Close()
+	os.Stdout = stdout
+	out, _ := io.ReadAll(r)
+	var rep doctorReport
+	if err := json.Unmarshal(out, &rep); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if rep.DaemonYaml != daemon.DaemonConfigPath() {
+		t.Fatalf("daemonYaml=%q, want %q", rep.DaemonYaml, daemon.DaemonConfigPath())
+	}
+	byKey := map[string]daemon.EffectiveSetting{}
+	for _, s := range rep.DaemonYamlSettings {
+		byKey[s.Key] = s
+	}
+	for key, want := range map[string]daemon.EffectiveSetting{
+		"idle_roots_mb":     {"idle_roots_mb", "idle-roots-mb", "42", "flag"},
+		"lsp_idle_stop":     {"lsp_idle_stop", "lsp-idle-stop", "1m0s", "flag"},
+		"idle_exit":         {"idle_exit", "idle-exit", "2h0m0s", "daemon.yaml"},
+		"lsp_max_children":  {"lsp_max_children", "lsp-max-children", "7", "daemon.yaml"},
+		"index_concurrency": {"index_concurrency", "index-concurrency", "1", "default"},
+	} {
+		if got := byKey[key]; got != want {
+			t.Errorf("daemonYamlSettings[%s] = %+v, want %+v", key, got, want)
+		}
+	}
+	if len(rep.DaemonYamlSettings) != 11 {
+		t.Errorf("got %d settings, want one per daemon.yaml field (11)", len(rep.DaemonYamlSettings))
+	}
+
+	// Absence: no daemon.yaml and no live daemon — every row is the
+	// built-in default and the file is not named.
+	t.Run("no file", func(t *testing.T) {
+		t.Setenv(daemon.HomeEnv, t.TempDir())
+		path, rows, _ := loadDaemonYAMLSettings()
+		if path != "" {
+			t.Errorf("path=%q, want empty when daemon.yaml is absent", path)
+		}
+		if len(rows) != 11 {
+			t.Fatalf("got %d rows, want 11", len(rows))
+		}
+		for _, r := range rows {
+			if r.Source != "default" {
+				t.Errorf("%s source=%q, want default with no file and no live daemon", r.Key, r.Source)
+			}
+		}
+	})
+}

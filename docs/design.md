@@ -415,6 +415,27 @@ warm index, one child-LSP fleet, one parse cache for every client. README
 - **`--memory-limit-mb`** sets the daemon's Go soft memory limit. `0` (the
   default) means auto: `min(2 GiB, 10% of RAM)`, unless `$GOMEMLIMIT` is
   set, which wins.
+- **Saved lifetime settings in `<daemon home>/daemon.yaml`.** An
+  auto-started daemon runs with no flags, so a hand-set lifetime value
+  was lost at the next idle exit. Like `servers.yaml`, the file is
+  user-owned in the daemon home (never a repository file, so it cannot
+  set child commands for every client). It may hold only daemon-level
+  lifetime settings: `idle_roots_mb`, `idle_exit`, `root_lsp_grace`,
+  `index_concurrency`, `memory_limit_mb`, `lsp_idle_stop`,
+  `lsp_max_rss_mb`, `lsp_psi_threshold`, `lsp_max_children`,
+  `lsp_rss_budget_pct`, `lsp_mac_pressure_level` — all optional, missing
+  means the built-in default. Security boundaries and per-connection
+  policy (`socket`, `allow`, `read-only`, `validate`), per-client index
+  options and child-LSP commands are rejected by name and not applied,
+  while known fields still apply; a file that does not parse, or whose
+  known field has the wrong type or a bad duration, is malformed as a
+  whole, logged, and the daemon starts with defaults. Precedence is CLI
+  flag > `daemon.yaml` > built-in default, applied only to flags not
+  set on the command line and without marking them changed, so
+  `replayFlags` does not bake file values into `daemon.json` Args;
+  `--restart` and takeovers re-read the file on every start.
+  `EffectiveDaemonSettings` reports the same precedence as
+  key/flag/value/source rows for `doctor`/`status`.
 - **Child LSPs die with the daemon.** Linux: each child starts in its own
   process group with Pdeathsig SIGKILL, from one spawner goroutine locked
   to an OS thread that never exits (Pdeathsig fires when the forking

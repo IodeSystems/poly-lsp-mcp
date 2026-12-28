@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -94,6 +95,25 @@ and <daemon home>/servers.yaml (lsp add). --config takes an absolute path only.`
 		}
 		if stop {
 			return daemon.Stop()
+		}
+		// Saved lifetime settings, read after daemonHome() so
+		// DaemonConfigPath() is the right home. ApplyToFlags sets
+		// only flags not given on the command line, without marking
+		// them changed, so replayFlags does not bake file values
+		// into daemon.json Args. A malformed file is logged and the
+		// daemon starts with defaults, as with servers.yaml;
+		// rejected keys are logged by name, known fields still apply.
+		// --restart and blue/green takeovers re-exec through RunE,
+		// so they re-read the file on every start.
+		if dcfg, rejected, err := daemon.LoadDaemonYAML(daemon.DaemonConfigPath()); err != nil {
+			log.Printf("daemon: %s: %v; starting with defaults", daemon.DaemonConfigPath(), err)
+		} else {
+			for _, k := range rejected {
+				log.Printf("daemon: %s: rejecting %q: daemon.yaml holds only daemon-level lifetime settings", daemon.DaemonConfigPath(), k)
+			}
+			if err := dcfg.ApplyToFlags(cmd.Flags()); err != nil {
+				log.Printf("daemon: %s: %v; starting with defaults", daemon.DaemonConfigPath(), err)
+			}
 		}
 		cfgPath, err := daemonConfigPath(cmd)
 		if err != nil {

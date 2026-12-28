@@ -151,3 +151,11 @@ func UsagePath() string {
 func LogPath() string {
 	return filepath.Join(ConfigHome(), "daemon.log")
 }
+
+// DaemonConfigPath is the user-owned saved-settings file
+// (<daemon home>/daemon.yaml): daemon-level lifetime settings an
+// auto-started daemon reads when it is started with no flags. Like
+// servers.yaml it lives in the daemon home, never in a repository.
+func DaemonConfigPath() string {
+	return filepath.Join(ConfigHome(), "daemon.yaml")
+}

@@ -13,12 +13,17 @@ type Symbol = segment.Symbol
 //
 // XML has no vendored grammar (and the html grammar mis-parses Android XML:
 // dotted tag names split, entities in strings.xml error out), so it gets a
-// purpose-built encoding/xml walk instead. Any other language without a
-// grammar returns an error; callers handle those with a single whole-file
-// entry.
+// purpose-built encoding/xml walk instead. Storyboard / XIB (.storyboard,
+// .xib) are XML too but get their own walk: only customClass, outlet
+// property and action selector are Swift-facing names, and key=/id= noise
+// must not become symbols. Any other language without a grammar returns
+// an error; callers handle those with a single whole-file entry.
 func FileSymbols(language string, content []byte) ([]Symbol, error) {
 	if language == "xml" {
 		return XMLFileSymbols(content), nil
+	}
+	if language == "storyboard" {
+		return StoryboardFileSymbols(content), nil
 	}
 	return segment.Walk(language, content)
 }

@@ -222,3 +222,158 @@ func TestStoryboardBuildIndexesStoryboardAsSwiftReference(t *testing.T) {
 		}
 	}
 }
+
+// The file-symbols composition: through FileSymbols("storyboard") a
+// real-shaped storyboard yields exactly the three Swift-facing names,
+// filed as ViewController / ViewController.titleLabel /
+// ViewController.tap with classes class / field / func, Decl spans
+// covering the whole element and Name spans covering just the
+// attribute value. key=, id=, customModule= and element names yield
+// nothing, and a qualified name yields nothing either.
+func TestStoryboardFileSymbolsAddressSwiftFacingNames(t *testing.T) {
+	src := `<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard" version="3.0">
+    <scenes>
+        <scene sceneID="qHv-Vp-Q6Y">
+            <objects>
+                <viewController id="BYZ-38-t0r" customClass="ViewController" customModule="MyApp" sceneMemberID="viewController">
+                    <view key="view" id="8bC-Xj-8qe">
+                        <rect key="frame" x="0.0" y="0.0" width="390" height="844"/>
+                        <subviews>
+                            <label opaque="NO" id="label1">
+                                <string key="text">Hello</string>
+                            </label>
+                        </subviews>
+                    </view>
+                    <connections>
+                        <outlet property="titleLabel" destination="label1" id="outlet1"/>
+                        <action selector="tap:" destination="BYZ-38-t0r" eventType="touchUpInside" id="action1"/>
+                    </connections>
+                </viewController>
+            </objects>
+        </scene>
+    </scenes>
+</document>`
+	syms, err := FileSymbols("storyboard", []byte(src))
+	if err != nil {
+		t.Fatalf("FileSymbols(storyboard): %v", err)
+	}
+	if len(syms) != 3 {
+		t.Fatalf("got %d symbols %v, want exactly 3 (customClass, outlet, action)", len(syms), symKeys(symMap(syms)))
+	}
+	got := symMap(syms)
+	wantClass := map[string]string{
+		"ViewController":            "class",
+		"ViewController.titleLabel": "field",
+		"ViewController.tap":        "func",
+	}
+	for sym, class := range wantClass {
+		s, ok := got[sym]
+		if !ok {
+			t.Errorf("missing %q; got %v", sym, symKeys(got))
+			continue
+		}
+		if s.Class != class {
+			t.Errorf("%q class = %q, want %q", sym, s.Class, class)
+		}
+	}
+	// Source order, owners before members.
+	if syms[0].Sym != "ViewController" || syms[1].Sym != "ViewController.titleLabel" || syms[2].Sym != "ViewController.tap" {
+		t.Errorf("order = %v, want ViewController, ViewController.titleLabel, ViewController.tap", []string{syms[0].Sym, syms[1].Sym, syms[2].Sym})
+	}
+	// Decl covers the whole element, close tag included; Name covers
+	// just the attribute value, so slicing src by the Name range
+	// yields exactly the Swift name (no colon, no tag).
+	wantDecl := map[string][2]int{
+		"ViewController":            {6, 19},
+		"ViewController.titleLabel": {16, 16},
+		"ViewController.tap":        {17, 17},
+	}
+	for sym, lines := range wantDecl {
+		s := got[sym]
+		if s.DeclStartLine != lines[0] || s.DeclEndLine != lines[1] {
+			t.Errorf("%q decl = %d-%d, want %d-%d", sym, s.DeclStartLine, s.DeclEndLine, lines[0], lines[1])
+		}
+	}
+	wantName := map[string]string{
+		"ViewController":            "ViewController",
+		"ViewController.titleLabel": "titleLabel",
+		"ViewController.tap":        "tap",
+	}
+	for sym, name := range wantName {
+		s := got[sym]
+		n := s
+		n.DeclStartLine, n.DeclStartCol, n.DeclEndLine, n.DeclEndCol =
+			s.NameStartLine, s.NameStartCol, s.NameEndLine, s.NameEndCol
+		if text := spanTextOf(src, n); text != name {
+			t.Errorf("%q name span = %q, want %q", sym, text, name)
+		}
+	}
+	// Absence: the leaf forms are not emitted (members are nested),
+	// and nothing key=/id=/customModule=/element-derived appears.
+	for _, unwanted := range []string{
+		"titleLabel", "tap", "view", "frame", "text", "label", "viewController",
+		"BYZ-38-t0r", "8bC-Xj-8qe", "label1", "outlet1", "action1", "MyApp", "tap:",
+	} {
+		if _, ok := got[unwanted]; ok {
+			t.Errorf("emitted unwanted symbol %q; got %v", unwanted, symKeys(got))
+		}
+	}
+
+	// A customClass on a nested element is a type in its own right
+	// (top-level), and an outlet/action with no enclosing customClass
+	// is top-level too; a multi-segment selector names only its first
+	// segment.
+	src2 := `<document>
+    <view customClass="CustomView">
+        <rect key="frame"/>
+    </view>
+    <outlet property="standalone"/>
+    <action selector="update(_:with:)"/>
+</document>`
+	syms2, err := FileSymbols("storyboard", []byte(src2))
+	if err != nil {
+		t.Fatalf("FileSymbols(storyboard) #2: %v", err)
+	}
+	got2 := symMap(syms2)
+	for sym, class := range map[string]string{
+		"CustomView": "class",
+		"standalone": "field",
+		"update":     "func",
+	} {
+		s, ok := got2[sym]
+		if !ok {
+			t.Errorf("#2 missing %q; got %v", sym, symKeys(got2))
+			continue
+		}
+		if s.Class != class {
+			t.Errorf("#2 %q class = %q, want %q", sym, s.Class, class)
+		}
+	}
+	if len(syms2) != 3 {
+		t.Errorf("#2 got %d symbols %v, want exactly 3", len(syms2), symKeys(got2))
+	}
+	if s := got2["CustomView"]; s.DeclStartLine != 2 || s.DeclEndLine != 4 {
+		t.Errorf("#2 CustomView decl = %d-%d, want 2-4 (whole <view> element)", s.DeclStartLine, s.DeclEndLine)
+	}
+	if s := got2["update"]; s.DeclStartLine != 6 || s.DeclEndLine != 6 {
+		t.Errorf("#2 update decl = %d-%d, want 6-6", s.DeclStartLine, s.DeclEndLine)
+	}
+	n := got2["update"]
+	n.DeclStartLine, n.DeclStartCol, n.DeclEndLine, n.DeclEndCol =
+		n.NameStartLine, n.NameStartCol, n.NameEndLine, n.NameEndCol
+	if text := spanTextOf(src2, n); text != "update" {
+		t.Errorf("#2 update name span = %q, want %q (first selector segment only)", text, "update")
+	}
+
+	// No Swift-facing names, no symbols — and qualified names do not
+	// index, as in the extractor.
+	for _, src := range []string{
+		`<document><view key="view" id="x"><rect key="frame"/></view></document>`,
+		`<viewController customClass="MyApp.ViewController"><outlet property="foo.bar"/></viewController>`,
+	} {
+		if syms, err := FileSymbols("storyboard", []byte(src)); err != nil || len(syms) != 0 {
+			t.Errorf("FileSymbols(storyboard) on %q = %v, %v; want no symbols", src, syms, err)
+		}
+	}
+}

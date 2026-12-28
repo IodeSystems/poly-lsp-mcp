@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -150,4 +151,161 @@ func storyboardAttrPos(span []byte, attrName string, start int64, lc *lineCol) (
 		off = abs + len(attrName)
 	}
 	return 0, 0
+}
+
+// ── file symbols ───────────────────────────────────────────────────
+
+// StoryboardFileSymbols builds an addressable symbol list for a
+// .storyboard / .xib file, mirroring XMLFileSymbols. Only the three
+// Swift-facing names become symbols — key=, id=, customModule= and
+// element names never do:
+//
+//	customClass="ViewController"  -> class
+//	<outlet property="label" …/>  -> field  (@IBOutlet)
+//	<action selector="tap:" …/>   -> func   (@IBAction, first segment)
+//
+// An outlet / action is a member of the view controller whose
+// customClass encloses it, so it is filed under that class
+// ("ViewController.titleLabel", "ViewController.tap") the way a Swift
+// member is filed under its type; with no enclosing customClass it is
+// top-level. A customClass always names a type in its own right, so
+// it is top-level even when nested inside another customClass element.
+//
+// The Decl span covers the whole element including its close tag, so
+// node_edit on the symbol replaces the element; the Name span covers
+// just the attribute value (for an action, just the first selector
+// segment, colon excluded), so node_read / rename pin on the value
+// rather than on the tag.
+func StoryboardFileSymbols(content []byte) []Symbol {
+	type pending struct {
+		sym    string
+		class  string
+		nameL  int
+		nameC  int
+		nameLE int
+		nameCE int
+	}
+	type frame struct {
+		start   int64
+		pending []pending
+	}
+	var stack []frame
+	type emitted struct {
+		sym   Symbol
+		start int64
+	}
+	var out []emitted
+
+	dec := xml.NewDecoder(bytes.NewReader(content))
+	dec.Strict = false
+	dec.AutoClose = xml.HTMLAutoClose
+	dec.Entity = xml.HTMLEntity
+	lc := newLineCol(content)
+
+	var prev int64
+	for {
+		tokStart := prev
+		tok, err := dec.Token()
+		prev = dec.InputOffset()
+		if err != nil {
+			// An unclosed frame is dropped, as in XMLFileSymbols: its
+			// Decl end is unknown. Names in already-closed elements
+			// are kept.
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			f := frame{start: tokStart}
+			span := content[clampInt64(tokStart, len(content)):clampInt64(prev, len(content))]
+			line, col := lc.at(int(tokStart))
+			for _, a := range t.Attr {
+				val := strings.TrimSpace(a.Value)
+				if val == "" {
+					continue
+				}
+				var name, class string
+				switch {
+				case a.Name.Local == "customClass" && plainIdentRe.MatchString(val):
+					name, class = val, "class"
+				case t.Name.Local == "outlet" && a.Name.Local == "property" && plainIdentRe.MatchString(val):
+					name, class = val, "field"
+				case t.Name.Local == "action" && a.Name.Local == "selector":
+					if first, ok := selectorFirstSegment(val); ok {
+						name, class = first, "func"
+					}
+				default:
+					// key=, id=, customModule=, destination=,
+					// eventType= and every other attribute: not a
+					// Swift-facing name.
+					continue
+				}
+				if name == "" {
+					continue
+				}
+				p := pending{sym: name, class: class}
+				p.nameL, p.nameC = storyboardAttrPos(span, a.Name.Local, tokStart, lc)
+				if p.nameL == 0 {
+					p.nameL, p.nameC = line, col
+				}
+				// The name is a single-line identifier token
+				// (plainIdentRe / selectorFirstSegment), so the
+				// end is the start column plus its length.
+				p.nameLE, p.nameCE = p.nameL, p.nameC+len(name)
+				f.pending = append(f.pending, p)
+			}
+			stack = append(stack, f)
+		case xml.EndElement:
+			if len(stack) == 0 {
+				continue
+			}
+			f := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if len(f.pending) == 0 {
+				continue
+			}
+			// Nearest enclosing customClass, for filing an outlet
+			// or action under its view controller. customClass
+			// pending entries are always top-level, so they never
+			// take a prefix.
+			prefix := ""
+			for i := len(stack) - 1; i >= 0; i-- {
+				for _, p := range stack[i].pending {
+					if p.class == "class" {
+						prefix = p.sym
+						break
+					}
+				}
+				if prefix != "" {
+					break
+				}
+			}
+			dsl, dsc := lc.at(int(f.start))
+			del, dec2 := lc.at(clampInt64(prev, len(content)))
+			for _, p := range f.pending {
+				sym := p.sym
+				if p.class != "class" && prefix != "" {
+					sym = prefix + "." + p.sym
+				}
+				out = append(out, emitted{
+					sym: Symbol{
+						Sym: sym, Class: p.class,
+						DeclStartLine: dsl, DeclStartCol: dsc,
+						DeclEndLine: del, DeclEndCol: dec2,
+						NameStartLine: p.nameL, NameStartCol: p.nameC,
+						NameEndLine: p.nameLE, NameEndCol: p.nameCE,
+					},
+					start: f.start,
+				})
+			}
+		}
+	}
+	// EndElement emits children before their parent; FileSymbols is a
+	// flat, source-ordered list with owners before members, so sort
+	// by the element's start offset.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].start < out[j].start })
+	syms := make([]Symbol, 0, len(out))
+	for _, e := range out {
+		syms = append(syms, e.sym)
+	}
+	return syms
 }

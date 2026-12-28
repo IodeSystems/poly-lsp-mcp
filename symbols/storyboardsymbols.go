@@ -27,7 +27,8 @@ import (
 // Like XMLExtractor it uses encoding/xml rather than a grammar: there is
 // no vendored XML grammar, and the html grammar mis-parses dotted tag
 // names and entities. The decoder settings mirror XMLExtractor's so a
-// malformed tail loses only the names after it.
+// malformed tail loses only the names after it. Hits point at the
+// attribute values, not at the tags.
 // plainIdentRe is stricter than xmlsymbols' identOnlyRe: a storyboard
 // site must carry the plain Swift name (the declaration's name), so a
 // dotted value like customClass="MyApp.ViewController" — a qualified

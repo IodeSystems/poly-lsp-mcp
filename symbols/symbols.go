@@ -810,7 +810,7 @@ var defaultExtractors = map[string]Extractor{
 	// Storyboard (.storyboard / .xib) gets its own extractor, not
 	// XMLExtractor: it indexes only the names that reach Swift code —
 	// customClass, <outlet property=…> and <action selector=…> — and
-	// nothing else. See StoryboardExtractor.
+	// nothing else, so key=/id= noise is dropped. See StoryboardExtractor.
 	"storyboard": StoryboardExtractor{},
 	// Markdown indexes HEADINGS, fenced code and inline code spans only,
 	// not prose — see MarkdownExtractor for the measurements behind it.

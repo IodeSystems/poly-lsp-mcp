@@ -150,7 +150,7 @@ func TestStoryboardLanguageRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Default().Build(): %v", err)
 	}
-	for _, ext := range []string{"storyboard", "xib", ".storyboard", "XIB"} {
+	for _, ext := range []string{"storyboard", "xib", ".storyboard", ".xib", "XIB"} {
 		got := r.LookupByExt(ext)
 		if got == nil || got.Name != "storyboard" {
 			t.Errorf("LookupByExt(%q) = %v, want storyboard", ext, got)

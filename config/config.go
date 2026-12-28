@@ -308,7 +308,8 @@ func Default() *Config {
 				// language name via symbols.DefaultExtractor, so
 				// "storyboard" reaches StoryboardExtractor; FileSymbols
 				// has no grammar walk for it (as for yaml/json, callers
-				// fall back to a whole-file entry).
+				// fall back to a whole-file entry). No .xml extension
+				// is claimed here, so the xml language keeps .xml.
 				Name:       "storyboard",
 				Extensions: []string{"storyboard", "xib"},
 				TreeSitter: "xml",

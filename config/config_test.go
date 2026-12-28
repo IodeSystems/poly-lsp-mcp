@@ -13,18 +13,20 @@ func TestDefaultBuilds(t *testing.T) {
 		t.Fatalf("Default().Build(): %v", err)
 	}
 	cases := map[string]string{
-		"go":         "go",
-		".go":        "go",
-		"GO":         "go",
-		"ts":         "typescript",
-		"tsx":        "typescript",
-		"py":         "python",
-		"md":         "markdown",
-		"markdown":   "markdown",
-		"yml":        "yaml",
-		"json":       "json",
-		"storyboard": "storyboard",
-		"xib":        "storyboard",
+		"go":          "go",
+		".go":         "go",
+		"GO":          "go",
+		"ts":          "typescript",
+		"tsx":         "typescript",
+		"py":          "python",
+		"md":          "markdown",
+		"markdown":    "markdown",
+		"yml":         "yaml",
+		"json":        "json",
+		"storyboard":  "storyboard",
+		".storyboard": "storyboard",
+		"xib":         "storyboard",
+		".xib":        "storyboard",
 	}
 	for ext, want := range cases {
 		got := r.LookupByExt(ext)

@@ -146,6 +146,31 @@ func TestGitignoreBurstRunsGitOnce(t *testing.T) {
 	}
 }
 
+// A burst that spans more than gitignoreReloadDelay still re-resolves
+// once: each event resets the debounce, so a save storm (or the same
+// burst on a loaded host) does not split into one git run per flush.
+func TestGitignoreSlowBurstRunsGitOnce(t *testing.T) {
+	c := newGitCounter(t)
+	s, dir := newGitServer(t)
+	gi := filepath.Join(dir, ".gitignore")
+	var mu sync.Mutex
+	pending := map[string]*time.Timer{}
+	c.calls(t)
+	for i := 0; i < 3; i++ {
+		if err := os.WriteFile(gi, []byte("generated/\n"+strings.Repeat("#\n", i+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s.handleWatchEvent(nil, fsnotify.Event{Name: gi, Op: fsnotify.Write}, pending, &mu)
+		if i < 2 {
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+	settle(gitignoreReloadDelay)
+	if got := c.calls(t); lsFiles(got) != 1 || len(got) != 1 {
+		t.Errorf("slow .gitignore burst ran git %q, want one ls-files", got)
+	}
+}
+
 // A .gitignore event with unchanged content runs no git and keeps the
 // check-ignore memo.
 func TestGitignoreUnchangedRunsNoGit(t *testing.T) {

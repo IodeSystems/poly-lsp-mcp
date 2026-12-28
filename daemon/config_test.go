@@ -197,3 +197,95 @@ lsp_max_children: 7
 		}
 	}
 }
+
+// All 11 daemon.yaml fields, not just the few above: a file holding
+// every field must set every mirrored flag to the file's value (each
+// distinct from its built-in default, so a typo'd flag name in
+// daemonYAMLFields — Lookup returning nil and ApplyToFlags silently
+// skipping — leaves the default and fails here), and a file holding
+// only one field must leave the other ten at their defaults. In both
+// cases no flag may be marked changed, or replayFlags would bake
+// file values into daemon.json Args. Expected flag names and values
+// are hard-coded here, independent of daemonYAMLFields.
+func TestApplyToFlagsAppliesAllDaemonYAMLFields(t *testing.T) {
+	cfg, rejected, err := LoadDaemonYAML(writeDaemonYAML(t, `
+idle_roots_mb: 42
+idle_exit: 2s
+root_lsp_grace: 45s
+index_concurrency: 7
+memory_limit_mb: 512
+lsp_idle_stop: 2m30s
+lsp_max_rss_mb: 777
+lsp_psi_threshold: 55.5
+lsp_max_children: 2
+lsp_rss_budget_pct: 11
+lsp_mac_pressure_level: 3
+`))
+	if err != nil || len(rejected) != 0 {
+		t.Fatalf("LoadDaemonYAML: rejected=%v err=%v", rejected, err)
+	}
+	fs := daemonLifetimeFlags()
+	if err := cfg.ApplyToFlags(fs); err != nil {
+		t.Fatal(err)
+	}
+	wantAll := map[string]string{
+		"idle-roots-mb":          "42",
+		"idle-exit":              "2s",
+		"root-lsp-grace":         "45s",
+		"index-concurrency":      "7",
+		"memory-limit-mb":        "512",
+		"lsp-idle-stop":          "2m30s",
+		"lsp-max-rss-mb":         "777",
+		"lsp-psi-threshold":      "55.5",
+		"lsp-max-children":       "2",
+		"lsp-rss-budget-pct":     "11",
+		"lsp-mac-pressure-level": "3",
+	}
+	for name, want := range wantAll {
+		fl := fs.Lookup(name)
+		if fl == nil {
+			t.Fatalf("daemonLifetimeFlags has no %q flag", name)
+		}
+		if got := fl.Value.String(); got != want {
+			t.Errorf("%s = %s, want %s from daemon.yaml", name, got, want)
+		}
+		if fl.Changed {
+			t.Errorf("%s marked changed by ApplyToFlags; replayFlags would bake it into Args", name)
+		}
+	}
+
+	// Absent fields stay at their built-in defaults, still unmarked.
+	cfg, rejected, err = LoadDaemonYAML(writeDaemonYAML(t, "idle_roots_mb: 42\n"))
+	if err != nil || len(rejected) != 0 {
+		t.Fatalf("LoadDaemonYAML: rejected=%v err=%v", rejected, err)
+	}
+	fs = daemonLifetimeFlags()
+	if err := cfg.ApplyToFlags(fs); err != nil {
+		t.Fatal(err)
+	}
+	wantAbsent := map[string]string{
+		"idle-roots-mb":          "42",
+		"idle-exit":              time.Hour.String(),
+		"root-lsp-grace":         time.Minute.String(),
+		"index-concurrency":      "1",
+		"memory-limit-mb":        "0",
+		"lsp-idle-stop":          (10 * time.Minute).String(),
+		"lsp-max-rss-mb":         "-1",
+		"lsp-psi-threshold":      "20",
+		"lsp-max-children":       "4",
+		"lsp-rss-budget-pct":     "25",
+		"lsp-mac-pressure-level": "2",
+	}
+	for name, want := range wantAbsent {
+		fl := fs.Lookup(name)
+		if fl == nil {
+			t.Fatalf("daemonLifetimeFlags has no %q flag", name)
+		}
+		if got := fl.Value.String(); got != want {
+			t.Errorf("absent %s = %s, want default %s", name, got, want)
+		}
+		if fl.Changed {
+			t.Errorf("%s marked changed by ApplyToFlags; replayFlags would bake it into Args", name)
+		}
+	}
+}

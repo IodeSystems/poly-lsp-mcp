@@ -1266,7 +1266,10 @@ func Build(root string, reg *config.Registry, opts ...BuildOption) (*Index, erro
 				}
 				// Under a link, the target's own path is ignored too: a link
 				// into a tree must not bring back what .gitignore drops there.
-				if ign.DirIgnored(root, mp) || own.DirIgnored(phys, p) || (depth > 0 && ign.DirIgnored(root, keyOf(p))) {
+				// An include naming, or leading to, a subpath under the
+				// alias still steps through: the mapped path is what the
+				// include names, and only the real path is ignored.
+				if ign.DirIgnored(root, mp) || own.DirIgnored(phys, p) || (depth > 0 && !inc.Covers(rel) && !inc.OnWay(rel) && ign.DirIgnored(root, keyOf(p))) {
 					return fs.SkipDir
 				}
 				if depth == 0 && need == nil && cfg.cost != nil {

@@ -394,3 +394,48 @@ func TestManifestFollowsDirLink(t *testing.T) {
 		t.Errorf("an ignored dir under a link target is not indexed: %v", files(idx, root, "GenName"))
 	}
 }
+
+// An alias on the way to an included subpath is stepped through even
+// when the alias's real path runs through a git-ignored dir: the
+// depth>0 keyOf DirIgnored check must yield to Covers/OnWay on the
+// mapped path, or the included subpath is never reached. Files under
+// the ignored real path itself stay left out.
+func TestSymlinkAliasOnWayToIncludedSubpath(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".gitignore":             "vendor/ignored/\n",
+		"vendor/ignored/junk.go": "package ignored\n\nfunc JunkName() {}\n",
+		"vendor/keep/keep.go":    "package keep\n\nfunc KeepName() {}\n",
+	})
+	// The alias target is a skipped dir, so it is walked only
+	// through the alias; inside it, a git-ignored dir holds a link
+	// to another skipped subdir, reached only via alias/ignored.
+	symlink(t, "vendor", filepath.Join(root, "alias"))
+	symlink(t, "../keep", filepath.Join(root, "vendor", "ignored", "dirlink"))
+	cmd := exec.Command("git", "-C", root, "init", "-q")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// Without an include, the ignored dir is pruned on its real path:
+	// keep.go is indexed once, directly through the alias.
+	idx, _ := buildReport(t, root)
+	if got := files(idx, root, "KeepName"); len(got) != 1 || got[0] != "alias/keep/keep.go" {
+		t.Errorf("KeepName in %v, want [alias/keep/keep.go] without an include", got)
+	}
+	if len(idx.Lookup("JunkName")) != 0 {
+		t.Error("JunkName should not be indexed without an include")
+	}
+	// Include the subpath through the alias: dirlink is stepped
+	// through (alias/ignored is OnWay, dirlink itself is covered),
+	// while the ignored dir's own files stay left out.
+	idx, _ = buildReport(t, root, include("alias/ignored/dirlink"))
+	if got := files(idx, root, "KeepName"); len(got) != 1 || got[0] != "alias/ignored/dirlink/keep.go" {
+		t.Errorf("KeepName in %v, want [alias/ignored/dirlink/keep.go]", got)
+	}
+	if len(idx.Lookup("JunkName")) != 0 {
+		t.Errorf("JunkName in %v, want none: an include through an alias does not un-ignore the real dir's own files", files(idx, root, "JunkName"))
+	}
+}

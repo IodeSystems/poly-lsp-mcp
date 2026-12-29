@@ -863,12 +863,77 @@ func TestRetiredSpellingsNameTheirReplacement(t *testing.T) {
 		`func:where(> &)`:          "contradicts",
 		`func:where(::in:empty *)`: "follow",
 		`::in{0,}`:                 "hops start at 1",
-		`func::out.ptr`:            ".call/.type/.import",
 		`file.rust`:                "language",
 	} {
 		got := queryErr(t, s, map[string]any{"selector": sel})
 		if !strings.Contains(got, want) {
 			t.Errorf("%s: error should name %q, got: %s", sel, want, got)
+		}
+	}
+}
+
+// --------------------------------------------------------- data-flow kinds
+
+func TestDataFlowKindVocabularyAndAdditive(t *testing.T) {
+	s := startGraph(t)
+	defer s.close()
+
+	// Vocabulary: .read/.write/.ptr parse in both directions (query()
+	// fails the test on any error). Classification is a later subtask,
+	// so no count is asserted here — only acceptance.
+	for _, sel := range []string{
+		`#'main.go#C'::in.read`, `#'main.go#C'::in.write`, `#'main.go#C'::in.ptr`,
+		`#'main.go#A'::out.read`, `#'main.go#A'::out.write`, `#'main.go#A'::out.ptr`,
+	} {
+		_ = query(t, s, map[string]any{"selector": sel})
+	}
+	// A bogus kind still errors, and the error lists the new names.
+	if msg := queryErr(t, s, map[string]any{"selector": `#'main.go#C'::in.bogus`}); !strings.Contains(msg, ".read/.write/.ptr") {
+		t.Errorf("invalid-kind error should list the data-flow kinds, got: %s", msg)
+	}
+
+	// Additive: selectors with no data-flow step answer exactly as before.
+	if q := query(t, s, map[string]any{"selector": `#'main.go#C'::in`}); q.TotalMatches != 3 {
+		t.Errorf("bare ::in unchanged: want 3, got %v", nodes(q))
+	}
+	if q := query(t, s, map[string]any{"selector": `#'main.go#C'::in.call`}); q.TotalMatches != 2 {
+		t.Errorf("::in.call unchanged: want 2, got %v", nodes(q))
+	}
+	if q := query(t, s, map[string]any{"selector": `#'main.go#T'::in.type`}); q.TotalMatches != 1 {
+		t.Errorf("::in.type unchanged: want 1, got %v", nodes(q))
+	}
+	if q := query(t, s, map[string]any{"selector": `#'web/util.ts#tsHelper'::in.import`}); q.TotalMatches != 1 {
+		t.Errorf("::in.import unchanged: want 1, got %v", nodes(q))
+	}
+	if q := query(t, s, map[string]any{"selector": `#'main.go#A'::out.call`}); q.TotalMatches != 1 {
+		t.Errorf("::out.call unchanged: want 1, got %v", nodes(q))
+	}
+	// The data-flow axis itself: each class matches only its own
+	// refDataFlow, and a selector without one matches any data flow.
+	e := &engine{}
+	comp := func(classes ...string) *selCompound {
+		return &selCompound{isRef: true, refDir: "out", refClasses: classes}
+	}
+	ref := func(df string) *treeNode {
+		return &treeNode{class: "ref", refDir: "out", refKind: "call", refDataFlow: df}
+	}
+	for _, tc := range []struct {
+		classes []string
+		node    *treeNode
+		want    bool
+	}{
+		{[]string{"read"}, ref("read"), true},
+		{[]string{"read"}, ref("write"), false},
+		{[]string{"write"}, ref("write"), true},
+		{[]string{"ptr"}, ref("ptr"), true},
+		{[]string{"ptr"}, ref(""), false},
+		{[]string{"call"}, ref("read"), true}, // kind axis ignores data flow
+		{[]string{"call", "read"}, ref("read"), true},
+		{[]string{"call", "read"}, ref("write"), false},
+		{nil, ref("ptr"), true}, // bare: any data flow
+	} {
+		if got := e.positionalMatch(tc.node, comp(tc.classes...)); got != tc.want {
+			t.Errorf("positionalMatch(%v, dataFlow=%q) = %v, want %v", tc.classes, tc.node.refDataFlow, got, tc.want)
 		}
 	}
 }

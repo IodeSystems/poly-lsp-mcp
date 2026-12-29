@@ -44,7 +44,7 @@ type match struct {
 // F5: a bare-edge selector lands on far nodes, so the kind is no longer
 // in the row's type field. Querying per kind and tagging it from the
 // selector keeps the edge's kind intact.
-var edgeKinds = []string{"call", "type", "import"}
+var edgeKinds = []string{"call", "type", "import", "read", "write", "ptr"}
 
 // queryDoc is one mcp.QueryJSON document.
 type queryDoc struct {

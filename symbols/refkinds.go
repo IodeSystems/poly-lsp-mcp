@@ -20,13 +20,18 @@ import (
 // Anything semantic (Go's implicit interface satisfaction, aliasing)
 // belongs to a child-LSP precision pass, not here.
 
-// SiteClass is a reference site on two ORTHOGONAL axes: Kind is WHAT the
+// SiteClass is a reference site on THREE ORTHOGONAL axes: Kind is WHAT the
 // reference is (call/type/import), Pos is WHERE the occurrence sits
-// (return/param/field/var). They compose in the selector as
-// ::in.return.type — position filters any kind, not just type.
+// (return/param/field/var), and DataFlow is HOW the site uses the value
+// (read/write/ptr). They compose in the selector as ::in.return.type —
+// position filters any kind, not just type — and DataFlow is consulted
+// only when a selector names a data-flow class, so selectors that do
+// not answer byte-for-byte what they did before DataFlow existed.
+// "" means the site is not (yet) classified on that axis.
 type SiteClass struct {
-	Kind string
-	Pos  string
+	Kind     string
+	Pos      string
+	DataFlow string // "read" | "write" | "ptr" | ""
 }
 
 // SiteKinds classifies many (line, col) positions in one parse. Input

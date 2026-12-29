@@ -108,11 +108,12 @@ type treeNode struct {
 	// enough to tell two edges apart: `foo(foo)` is a call and a plain read
 	// on one line, and collapsing them would drop a real edge. Only the
 	// dedupe in dedupGenerated reads it.
-	refCol  int
-	refKind string      // "call" | "type" | "import" | ""  (the KIND axis)
-	refPos  string      // "return" | "param" | "field" | "var" | ""  (the POSITION axis)
-	refConf string      // refLexical (name-unique) | refLSP (child LSP settled it) | refUnsettled (ambiguous guess)
-	refFar  []*treeNode // the far end(s) — >1 only under name collisions
+	refCol      int
+	refKind     string      // "call" | "type" | "import" | ""  (the KIND axis)
+	refPos      string      // "return" | "param" | "field" | "var" | ""  (the POSITION axis)
+	refDataFlow string      // "read" | "write" | "ptr" | ""  (the DATA-FLOW axis)
+	refConf     string      // refLexical (name-unique) | refLSP (child LSP settled it) | refUnsettled (ambiguous guess)
+	refFar      []*treeNode // the far end(s) — >1 only under name collisions
 	// conflict is set on a ::conflict node: the parsed region, so ::mine /
 	// ::theirs / ::base are a lookup rather than a re-parse, and so the
 	// result can report which ref each side came from.
@@ -1138,8 +1139,9 @@ type selCompound struct {
 	// reified reference edge, named by its DIRECTION. Ref nodes are
 	// generated: `*` never matches them and walks never enter them —
 	// only naming the element does (the CSS pseudo-element contract).
-	// refClasses are the validated KIND classes (.call/.type/.import);
-	// omitting the kind matches every kind, classified or not.
+	// refClasses are the validated classes (.call/.type/.import on the
+	// KIND axis, .return/.param/.field/.var on POSITION, .read/.write/.ptr
+	// on DATA-FLOW); omitting the kind matches every kind, classified or not.
 	isRef      bool
 	refDir     string // "in" | "out"
 	refClasses []string
@@ -1815,7 +1817,7 @@ func (p *modSelParser) parsePseudoElement() (selCompound, error) {
 				return comp, fmt.Errorf("direction IS the element (::%s); the class is the KIND: ::%s.call, ::%s.type, ::%s.import", cls, comp.refDir, comp.refDir, comp.refDir)
 			}
 			if !validRefClass(cls) {
-				return comp, fmt.Errorf("::%s.%s: reference kinds are .call/.type/.import; omit the kind to match all (unclassified references match only the bare element)", comp.refDir, cls)
+				return comp, fmt.Errorf("::%s.%s: reference kinds are .call/.type/.import/.implements/.read/.write/.ptr; omit the kind to match all (unclassified references match only the bare element)", comp.refDir, cls)
 			}
 			comp.refClasses = append(comp.refClasses, cls)
 		case '#':
@@ -2006,7 +2008,18 @@ func validRefClass(c string) bool {
 	case "call", "type", "import", "implements": // the KIND axis
 		return true
 	}
-	return refClassIsPosition(c)
+	return refClassIsPosition(c) || refClassIsDataFlow(c)
+}
+
+// refClassIsDataFlow reports whether a ref class names the DATA-FLOW
+// axis (how the site uses the value: read/write/ptr) rather than the
+// kind or position axes.
+func refClassIsDataFlow(c string) bool {
+	switch c {
+	case "read", "write", "ptr":
+		return true
+	}
+	return false
 }
 
 // refClassIsPosition reports whether a ref class names the POSITION axis
@@ -3406,8 +3419,9 @@ SPEC
          A far end the LSP resolves OUTSIDE the git root (stdlib, a dep) is an external STUB —
          to:["strings#Split"], domain:"external" — nameable, read-only, [not indexed], never a
          false local.
-  EDGES  ::in / ::out, on TWO orthogonal class axes (bare = any): KIND .call/.type/.import
-         (what it is) and POSITION .return/.param/.field/.var (where it sits). Plus .implements
+  EDGES  ::in / ::out, on THREE orthogonal class axes (bare = any): KIND .call/.type/.import
+         (what it is), POSITION .return/.param/.field/.var (where it sits), and DATA-FLOW
+         .read/.write/.ptr (how the site uses the value). Plus .implements
          (LSP-only): interface#Foo::in.implements > * = implementers, type#Bar::out.implements
          > * = interfaces Bar satisfies. They compose:
          #'S'::in.return.type = S used as a return type, .param.type = as a param type. The
@@ -3728,6 +3742,7 @@ func dedupGenerated(rows []*treeNode) []*treeNode {
 		lo, hi, col    int
 		leaf, dir      string
 		kind, pos, far string
+		dataFlow       string
 	}
 	var seen map[genKey]bool
 	dropped := 0
@@ -3743,7 +3758,7 @@ func dedupGenerated(rows []*treeNode) []*treeNode {
 			}
 			sort.Strings(far)
 			k = genKey{class: "ref", file: n.file, lo: n.at[0], hi: n.at[1], col: n.refCol,
-				leaf: n.leaf, dir: n.refDir, kind: n.refKind, pos: n.refPos,
+				leaf: n.leaf, dir: n.refDir, kind: n.refKind, pos: n.refPos, dataFlow: n.refDataFlow,
 				far: strings.Join(far, "\x00")}
 		}
 		if k.class != "" {
@@ -5202,11 +5217,17 @@ func (e *engine) positionalMatch(n *treeNode, comp *selCompound) bool {
 			return false
 		}
 		// Each class filters ITS axis: call/type/import test the kind,
-		// return/param/field/var test the position. So .return.type ANDs
-		// across axes, while a bare .type matches any position.
+		// return/param/field/var test the position, read/write/ptr test
+		// the data flow. So .return.type ANDs across axes, while a bare
+		// .type matches any position. A data-flow class is consulted
+		// only when written, so selectors without one are unchanged.
 		for _, c := range comp.refClasses {
 			if refClassIsPosition(c) {
 				if n.refPos != c {
+					return false
+				}
+			} else if refClassIsDataFlow(c) {
+				if n.refDataFlow != c {
 					return false
 				}
 			} else if n.refKind != c {
@@ -5405,13 +5426,17 @@ func bareEdge(list selectorList) *selCompound {
 	return c
 }
 
-// siteMatchesRefClasses tests a site's kind/position against a ref
-// compound's KIND classes (mirrors positionalMatch's ref half). Empty
+// siteMatchesRefClasses tests a site's kind/position/data-flow against
+// a ref compound's classes (mirrors positionalMatch's ref half). Empty
 // classes match any kind.
-func siteMatchesRefClasses(kind, pos string, comp *selCompound) bool {
+func siteMatchesRefClasses(kind, pos, dataFlow string, comp *selCompound) bool {
 	for _, c := range comp.refClasses {
 		if refClassIsPosition(c) {
 			if pos != c {
+				return false
+			}
+		} else if refClassIsDataFlow(c) {
+			if dataFlow != c {
 				return false
 			}
 		} else if kind != c {
@@ -5448,7 +5473,7 @@ func (e *engine) anyOutEdge(n *treeNode, comp *selCompound) bool {
 		if site.encl != n.sym || site.line < n.at[0] || site.line > n.at[1] {
 			continue
 		}
-		if !siteMatchesRefClasses(site.kind, site.pos, comp) {
+		if !siteMatchesRefClasses(site.kind, site.pos, site.dataFlow, comp) {
 			continue
 		}
 		if len(e.scopeDecls(e.declsOf(site.name), n.file, site.encl)) > 0 {
@@ -5509,7 +5534,7 @@ func (e *engine) anyInEdge(n *treeNode, comp *selCompound) bool {
 		if hit == nil || (isLocal && !inScopeOf(hit.encl, owner)) {
 			continue
 		}
-		if !siteMatchesRefClasses(hit.kind, hit.pos, comp) {
+		if !siteMatchesRefClasses(hit.kind, hit.pos, hit.dataFlow, comp) {
 			continue
 		}
 		fnode := e.fileByRel[rel]
@@ -5682,6 +5707,7 @@ type refSite struct {
 	line, col int
 	kind      string // "call" | "type" | "import" | ""   (WHAT it is)
 	pos       string // "return" | "param" | "field" | "var" | ""  (WHERE it sits)
+	dataFlow  string // "read" | "write" | "ptr" | ""   (HOW it uses the value)
 	encl      string // dotted sym path of the innermost enclosing symbol
 }
 
@@ -6045,7 +6071,7 @@ func (e *engine) buildOutRefs(n *treeNode) {
 		// settles whatever is still ambiguous (see precision.go).
 		far, conf := e.refineFar(far, n.abs, site.line, site.col)
 		n.refsOut = append(n.refsOut, &treeNode{
-			class: "ref", refDir: "out", refCol: site.col, refKind: site.kind, refPos: site.pos, refConf: conf,
+			class: "ref", refDir: "out", refCol: site.col, refKind: site.kind, refPos: site.pos, refDataFlow: site.dataFlow, refConf: conf,
 			leaf: site.name, full: site.name,
 			file: n.file, abs: n.abs, at: [2]int{site.line, site.line},
 			parent: n, depth: n.depth + 1, refFar: far,
@@ -6124,7 +6150,7 @@ func (e *engine) buildInRefs(n *treeNode) {
 			continue // the LSP says this site refers to a different decl
 		}
 		n.refsIn = append(n.refsIn, &treeNode{
-			class: "ref", refDir: "in", refCol: hit.col, refKind: hit.kind, refPos: hit.pos, refConf: conf,
+			class: "ref", refDir: "in", refCol: hit.col, refKind: hit.kind, refPos: hit.pos, refDataFlow: hit.dataFlow, refConf: conf,
 			leaf: n.leaf, full: n.leaf,
 			file: rel, abs: fnode.abs, at: [2]int{hit.line, hit.line},
 			parent: n, depth: n.depth + 1, refFar: []*treeNode{src},
@@ -6193,6 +6219,7 @@ func (e *engine) fileSites(rel string) []refSite {
 		for i := range out {
 			out[i].kind = classes[i].Kind
 			out[i].pos = classes[i].Pos
+			out[i].dataFlow = classes[i].DataFlow
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

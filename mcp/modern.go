@@ -547,6 +547,9 @@ func refTypeLabel(n *treeNode) string {
 	if n.refKind != "" {
 		cls += "." + n.refKind
 	}
+	if n.refDataFlow != "" {
+		cls += "." + n.refDataFlow
+	}
 	return cls
 }
 

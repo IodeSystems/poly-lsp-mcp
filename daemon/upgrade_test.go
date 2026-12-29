@@ -261,3 +261,118 @@ func TestUpgradeRefusalNotices(t *testing.T) {
 	probeRefused(BuildID(), "", BuildID(), "already this build")
 	probeRefused("banned/1", "", "banned/1", "failed to come up 2 times")
 }
+
+// Two dirty builds of one commit share vcs.time, so the older-commit
+// guard ties and they would hand the daemon back and forth. An upgrade
+// between them is refused, naming the commit, and the refusal is
+// noticed; clean-to-dirty and dirty-to-clean upgrades of the same
+// commit still run.
+func TestDirtyToDirtyUpgradeIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		a, b string
+		want string // shared revision when refused, "" when allowed
+	}{
+		{"dirty-dirty same revision", "abc123456789+dirty/aaaaaaaa", "abc123456789+dirty/bbbbbbbb", "abc123456789"},
+		{"dirty-dirty different revisions", "abc123456789+dirty/aaaaaaaa", "def987654321+dirty/bbbbbbbb", ""},
+		{"clean to dirty", "abc123456789/aaaaaaaa", "abc123456789+dirty/bbbbbbbb", ""},
+		{"dirty to clean", "abc123456789+dirty/aaaaaaaa", "abc123456789/bbbbbbbb", ""},
+		{"clean to clean", "abc123456789/aaaaaaaa", "abc123456789/bbbbbbbb", ""},
+		{"no slash", "abc123456789+dirty", "abc123456789+dirty", ""},
+		{"empty", "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if rev, ok := dirtyPair(c.a, c.b); rev != c.want || ok != (c.want != "") {
+				t.Errorf("dirtyPair(%q, %q) = %q, %v, want %q, %v", c.a, c.b, rev, ok, c.want, c.want != "")
+			}
+			if rev, ok := dirtyPair(c.b, c.a); rev != c.want || ok != (c.want != "") {
+				t.Errorf("dirtyPair(%q, %q) = %q, %v, want %q, %v (symmetric)", c.b, c.a, rev, ok, c.want, c.want != "")
+			}
+		})
+	}
+
+	t.Setenv(HomeEnv, t.TempDir()) // the refused-builds record
+	ran := make(chan UpgradeRequest, 4)
+	u := newUpgrader(func(r UpgradeRequest) error { ran <- r; return nil })
+	u.refused = func(string) string { return "" }
+	u.selfTime = "2026-10-24T00:00:00Z"
+	type notice struct{ build, reason string }
+	var mu sync.Mutex
+	var notices []notice
+	u.noticeRefused = func(build, reason string) {
+		mu.Lock()
+		notices = append(notices, notice{build, reason})
+		mu.Unlock()
+	}
+	exe := fakeBinary(t, "x")
+
+	// Synchronous refusal: a dirty self-build asked to move to another
+	// dirty build of the same commit.
+	u.selfBuild = "abc123456789+dirty/aaaaaaaa"
+	u.probe = func(string) string { return "abc123456789+dirty/bbbbbbbb" }
+	a := u.request(UpgradeRequest{Exe: exe, Build: "abc123456789+dirty/bbbbbbbb", Why: "test"})
+	if a.Accepted || !strings.Contains(a.Reason, "abc123456789") || !strings.Contains(a.Reason, "dirty") {
+		t.Fatalf("dirty-to-dirty request = %+v, want refusal naming abc123456789", a)
+	}
+	mu.Lock()
+	if len(notices) != 1 || notices[0].build != "abc123456789+dirty/bbbbbbbb" || notices[0].reason != a.Reason {
+		t.Fatalf("notices = %v, want one for %q with the reply reason", notices, "abc123456789+dirty/bbbbbbbb")
+	}
+	mu.Unlock()
+	select {
+	case r := <-ran:
+		t.Fatalf("ran a dirty-to-dirty upgrade: %+v", r)
+	default:
+	}
+
+	// Probe-goroutine refusal: the claim is empty, so only the probed
+	// build can show the pair.
+	u.probe = func(string) string { return "abc123456789+dirty/cccccccc" }
+	if a := u.request(UpgradeRequest{Exe: exe, Build: "", Why: "test"}); !a.Accepted {
+		t.Fatalf("probe dirty-to-dirty not accepted synchronously: %+v", a)
+	}
+	waitIdle(t, u)
+	mu.Lock()
+	if len(notices) != 2 || notices[1].build != "abc123456789+dirty/cccccccc" ||
+		!strings.Contains(notices[1].reason, "abc123456789") {
+		t.Fatalf("notices = %v, want a second naming abc123456789", notices)
+	}
+	mu.Unlock()
+	select {
+	case r := <-ran:
+		t.Fatalf("ran a probed dirty-to-dirty upgrade: %+v", r)
+	default:
+	}
+
+	// Clean-to-dirty of the same commit still runs.
+	u.selfBuild = "abc123456789/eeeeeeee"
+	u.probe = func(string) string { return "abc123456789+dirty/dddddddd" }
+	if a := u.request(UpgradeRequest{Exe: exe, Build: "abc123456789+dirty/dddddddd", Why: "test"}); !a.Accepted {
+		t.Fatalf("clean-to-dirty not accepted: %+v", a)
+	}
+	waitIdle(t, u)
+	select {
+	case r := <-ran:
+		if r.Build != "abc123456789+dirty/dddddddd" {
+			t.Fatalf("ran %+v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("clean-to-dirty upgrade did not run")
+	}
+
+	// Dirty-to-clean of the same commit still runs.
+	u.selfBuild = "abc123456789+dirty/aaaaaaaa"
+	u.probe = func(string) string { return "abc123456789/ffffffff" }
+	if a := u.request(UpgradeRequest{Exe: exe, Build: "abc123456789/ffffffff", Why: "test"}); !a.Accepted {
+		t.Fatalf("dirty-to-clean not accepted: %+v", a)
+	}
+	waitIdle(t, u)
+	select {
+	case r := <-ran:
+		if r.Build != "abc123456789/ffffffff" {
+			t.Fatalf("ran %+v", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("dirty-to-clean upgrade did not run")
+	}
+}

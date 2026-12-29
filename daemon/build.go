@@ -63,6 +63,33 @@ func VCSTime() string {
 	return vcsTime
 }
 
+// dirtyPair reports whether a and b are both dirty builds of the same
+// revision, in the <rev>[+dirty]/<hash> BuildID form, returning the
+// shared revision when they are. Two dirty builds of one commit share
+// vcs.time, so the older-commit guard cannot tell them apart and they
+// would hand the daemon back and forth; an upgrade between them is
+// refused. Clean-to-dirty and dirty-to-clean builds of one commit, and
+// dirty builds of different revisions, are not a pair.
+func dirtyPair(a, b string) (string, bool) {
+	revA, dirtyA := dirtyRevision(a)
+	revB, dirtyB := dirtyRevision(b)
+	if dirtyA && dirtyB && revA != "" && revA == revB {
+		return revA, true
+	}
+	return "", false
+}
+
+// dirtyRevision extracts the revision of a dirty build, in the
+// <rev>+dirty/<hash> form. The second result is false for a clean build
+// and for anything that is not in BuildID form.
+func dirtyRevision(build string) (string, bool) {
+	prefix, _, ok := strings.Cut(build, "/")
+	if !ok || !strings.HasSuffix(prefix, "+dirty") {
+		return "", false
+	}
+	return strings.TrimSuffix(prefix, "+dirty"), true
+}
+
 func computeBuild() {
 	prefix := "unknown"
 	if bi, ok := debug.ReadBuildInfo(); ok {

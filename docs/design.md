@@ -405,7 +405,11 @@ warm index, one child-LSP fleet, one parse cache for every client. README
   (not a `daemon serve` subcommand); the flock is passed on fd 3 so it is
   never free during the swap; green renames its socket over the main path
   (the path always names a listener). Upgrades are refused when not newer by
-  `vcs.time`; a build that fails twice is refused (`upgrade-failures.json`);
+  `vcs.time`; two dirty builds of one commit are refused outright (their
+  `vcs.time` ties, so the older-commit guard cannot keep them apart and
+  they would hand the daemon back and forth — clean-to-dirty and
+  dirty-to-clean upgrades of the same commit are unaffected); a build that
+  fails twice is refused (`upgrade-failures.json`);
   `exe.prev` keeps the last good binary. A refused upgrade is notified to
   connected clients in-band (`notifications/message`, state `refused`)
   on the same channel as the `upgrading`/`failed` notices.

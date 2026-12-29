@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"sync"
@@ -39,6 +40,9 @@ type upgrader struct {
 	probe func(exe string) string
 	// selfTime is this daemon's commit time (VCSTime; a field for tests).
 	selfTime string
+	// selfBuild is this daemon's build (BuildID; a field for tests, so
+	// a dirty self-build can be posed — the test binary's own is clean).
+	selfBuild string
 	// refused says why a build is refused after failing before, "" when
 	// it is not (upgradeRefused; see rollback.go).
 	refused func(build string) string
@@ -50,23 +54,30 @@ type upgrader struct {
 }
 
 func newUpgrader(run func(UpgradeRequest) error) *upgrader {
-	return &upgrader{run: run, probe: ProbeBuild, selfTime: VCSTime(), refused: upgradeRefused,
+	return &upgrader{run: run, probe: ProbeBuild, selfTime: VCSTime(), selfBuild: BuildID(), refused: upgradeRefused,
 		noticeRefused: func(build, reason string) {
 			log.Printf("daemon: upgrade to %s refused: %s", build, reason)
 		}}
 }
 
-// request vets an upgrade and starts it. Refused: the same build, a move
-// already running, an older commit than this one (so two installs on one
-// machine cannot hand the daemon back and forth), a build that already
+// request vets an upgrade and starts it. Refused: the same build, two
+// dirty builds of one commit (their vcs.time ties, so the older-commit
+// guard cannot keep them apart), a move already running, an older commit
+// than this one (so two installs on one machine cannot hand the daemon
+// back and forth), a build that already
 // failed to take over MaxUpgradeFailures times, a binary that is not
 // there. The candidate is then run (`daemon --build-id`) in the
 // background, and the move starts only if it says the build it was
 // claimed to be.
 func (u *upgrader) request(req UpgradeRequest) UpgradeAnswer {
-	if req.Build == BuildID() {
+	if req.Build == u.selfBuild {
 		u.noticeRefused(req.Build, "already this build")
 		return UpgradeAnswer{Reason: "already this build"}
+	}
+	if rev, ok := dirtyPair(u.selfBuild, req.Build); ok {
+		reason := fmt.Sprintf("build %s and this daemon's build %s are both dirty builds of %s; refusing to hand the daemon back and forth between dirty builds of one commit", req.Build, u.selfBuild, rev)
+		u.noticeRefused(req.Build, reason)
+		return UpgradeAnswer{Reason: reason}
 	}
 	if req.Time != "" && u.selfTime != "" && req.Time < u.selfTime {
 		reason := "build " + req.Build + " is an older commit (" + req.Time + ") than this daemon's (" + u.selfTime + ")"
@@ -106,8 +117,13 @@ func (u *upgrader) request(req UpgradeRequest) UpgradeAnswer {
 			u.noticeRefused(got, req.Exe+" is build "+got+", not "+req.Build+" (replaced meanwhile?)")
 			return
 		}
-		if got == BuildID() {
+		if got == u.selfBuild {
 			u.noticeRefused(got, "already this build")
+			return
+		}
+		if rev, ok := dirtyPair(u.selfBuild, got); ok {
+			reason := fmt.Sprintf("build %s and this daemon's build %s are both dirty builds of %s; refusing to hand the daemon back and forth between dirty builds of one commit", got, u.selfBuild, rev)
+			u.noticeRefused(got, reason)
 			return
 		}
 		if why := u.refused(got); why != "" {
@@ -115,7 +131,7 @@ func (u *upgrader) request(req UpgradeRequest) UpgradeAnswer {
 			return
 		}
 		req.Build = got
-		log.Printf("daemon: upgrading %s → %s (%s), from %s", BuildID(), req.Build, req.Why, req.Exe)
+		log.Printf("daemon: upgrading %s → %s (%s), from %s", u.selfBuild, req.Build, req.Why, req.Exe)
 		if err := u.run(req); err != nil {
 			log.Printf("daemon: upgrade to %s failed: %v", req.Build, err)
 		}

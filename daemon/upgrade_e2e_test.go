@@ -14,6 +14,10 @@ import (
 // buildTwo builds this module twice into dir, as two different builds:
 // the second with -trimpath, which changes the binary and so its BuildID
 // (revision + executable hash) with no stamp and no test-only switch.
+// -buildvcs=false keeps both builds clean ("(devel)/<hash>"): on a dirty
+// checkout both would be +dirty builds of one commit, which an upgrade
+// between is (correctly) refused, and the swap under test would never
+// happen.
 func buildTwo(t *testing.T, dir string) (a, b string) {
 	t.Helper()
 	mod, err := filepath.Abs("..")
@@ -21,7 +25,7 @@ func buildTwo(t *testing.T, dir string) (a, b string) {
 		t.Fatal(err)
 	}
 	a, b = filepath.Join(dir, "a", "poly-lsp-mcp"), filepath.Join(dir, "b", "poly-lsp-mcp")
-	for _, c := range [][]string{{"build", "-o", a, "."}, {"build", "-trimpath", "-o", b, "."}} {
+	for _, c := range [][]string{{"build", "-buildvcs=false", "-o", a, "."}, {"build", "-buildvcs=false", "-trimpath", "-o", b, "."}} {
 		cmd := exec.Command("go", c...)
 		cmd.Dir = mod
 		cmd.Env = childEnv()

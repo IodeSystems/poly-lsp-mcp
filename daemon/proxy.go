@@ -273,6 +273,10 @@ func (p *proxy) handshake(c *Client) {
 			log.Printf("proxy: the daemon's build %s is a newer commit than this proxy's %s; not asking it to move back", hi.Build, mine)
 			return
 		}
+		if rev, ok := dirtyPair(mine, hi.Build); ok {
+			log.Printf("proxy: this proxy's build %s and the daemon's %s are both dirty builds of %s; not asking it to move back", mine, hi.Build, rev)
+			return
+		}
 		a, err := c.RequestUpgrade(UpgradeRequest{Exe: exe, Build: mine, Why: "a client of build " + mine + " connected", Time: VCSTime()})
 		switch {
 		case err != nil:

@@ -802,12 +802,14 @@ func (s *Server) buildIndex() error {
 	// skips them too.
 	manifest := git.LoadManifest(root)
 	if manifest != nil {
-		// A nested repo an include names or leads to is not left out: it
-		// leaves the ignore set and the query tree's skips, and the build
-		// walks it for what the patterns cover.
+		// A nested repo an include covers is not left out: it
+		// leaves the ignore set and the query tree's skips. An
+		// include that only leads into it (OnWay) keeps it listed,
+		// so the watcher and query tree stay scoped to the
+		// included subpath; the build walk steps in on its own.
 		var nested []git.Nested
 		for _, n := range manifest.Nested {
-			if s.includes.Covers(n.Dir) || s.includes.OnWay(n.Dir) {
+			if s.includes.Covers(n.Dir) {
 				continue
 			}
 			nested = append(nested, n)
@@ -818,6 +820,15 @@ func (s *Server) buildIndex() error {
 	}
 	snapshot := git.LoadIgnores(root)
 	ignoredDirs := snapshot.IgnoredDirs() // before excludes join the set
+	// The build scopes an OnWay nested repo itself (Covers||OnWay gate,
+	// Covers as the file predicate), so its ignore set must not carry
+	// such a repo: DirIgnored/KnownIgnored would prune the covered
+	// subpath before that predicate runs. The watcher set below keeps
+	// every nested repo and steps through OnWay ones instead. A fresh
+	// LoadIgnores: WithExcludes mutates its set in place.
+	buildIgn := s.withNestedDirs(root, git.LoadIgnores(root), func(n git.Nested) bool {
+		return !s.includes.Covers(n.Dir) && !s.includes.OnWay(n.Dir)
+	})
 	ign := s.withClientDirs(root, snapshot)
 	s.setIgnores(ign)
 	s.indexBuilds++
@@ -837,7 +848,7 @@ func (s *Server) buildIndex() error {
 		cost.LeaveOut(git.CleanExclude(d), symbols.LeftExcluded)
 	}
 	idx, err := symbols.Build(root, s.registry, symbols.WithCache(s.parseCache), symbols.WithCost(cost),
-		symbols.WithIgnores(ign), symbols.WithBudget(s.indexBudget), symbols.WithManifest(manifest),
+		symbols.WithIgnores(buildIgn), symbols.WithBudget(s.indexBudget), symbols.WithManifest(manifest),
 		symbols.WithInclude(s.includes), symbols.WithSymlinkDepth(s.symlinkDep),
 		symbols.WithMaxFiles(s.maxFiles))
 	if err != nil {
@@ -860,7 +871,7 @@ func (s *Server) buildIndex() error {
 	}
 	s.seedConflicted(root)
 
-	resolver := bindings.NewResolverWithIgnores(root, ign)
+	resolver := bindings.NewResolverWithIgnores(root, buildIgn)
 	if len(s.bindings) > 0 {
 		n, err := resolver.Apply(idx, s.bindings)
 		if err != nil {
@@ -1161,9 +1172,17 @@ func (s *Server) loadIgnores(root string) *git.IgnoreSet {
 // withClientDirs adds the client's excludes and the nested repositories
 // the last build left out to an ignore set.
 func (s *Server) withClientDirs(root string, ign *git.IgnoreSet) *git.IgnoreSet {
+	return s.withNestedDirs(root, ign, func(git.Nested) bool { return true })
+}
+
+// withNestedDirs is withClientDirs keeping only the nested repositories
+// keep selects, for callers that scope the dropped ones themselves.
+func (s *Server) withNestedDirs(root string, ign *git.IgnoreSet, keep func(git.Nested) bool) *git.IgnoreSet {
 	dirs := append([]string(nil), s.excludes...)
 	for _, n := range s.nestedRepos() {
-		dirs = append(dirs, n.Dir)
+		if keep(n) {
+			dirs = append(dirs, n.Dir)
+		}
 	}
 	return ign.WithExcludes(root, dirs)
 }
@@ -1193,11 +1212,46 @@ func (s *Server) getIgnores() *git.IgnoreSet {
 	return s.ignores
 }
 
+// includeRel renders path root-relative, slash-separated, for the
+// include matcher; "" when path is outside the root.
+func (s *Server) includeRel(path string) string {
+	root := s.getRoot()
+	if root == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// includeCovers reports whether the configured includes cover path.
+func (s *Server) includeCovers(path string) bool {
+	if rel := s.includeRel(path); rel != "" {
+		return s.includes.Covers(rel)
+	}
+	return false
+}
+
+// includeOnWay reports whether path lies on the route to an included path.
+func (s *Server) includeOnWay(path string) bool {
+	if rel := s.includeRel(path); rel != "" {
+		return s.includes.OnWay(rel)
+	}
+	return false
+}
+
 // pathIgnored reports whether a path is gitignored relative to the
-// workspace root. Safe on a nil set (non-git workspace).
+// workspace root. Safe on a nil set (non-git workspace). A path the
+// include covers is not ignored, even under a nested repo the ignore
+// set still excludes.
 func (s *Server) pathIgnored(path string) bool {
 	root := s.getRoot()
 	if root == "" {
+		return false
+	}
+	if s.includeCovers(path) {
 		return false
 	}
 	return s.getIgnores().FileIgnored(root, path)

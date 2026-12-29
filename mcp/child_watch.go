@@ -104,7 +104,8 @@ func (s *Server) childFileEvent(ev fsnotify.Event) (multiplex.FileEvent, bool) {
 			return multiplex.FileEvent{}, false
 		}
 	}
-	if parent := filepath.Dir(ev.Name); parent != root && s.getIgnores().DirIgnored(root, parent) {
+	if parent := filepath.Dir(ev.Name); parent != root && s.getIgnores().DirIgnored(root, parent) &&
+		!s.includeCovers(parent) && !s.includeOnWay(parent) {
 		return multiplex.FileEvent{}, false
 	}
 	leafDir := false

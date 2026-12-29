@@ -138,6 +138,14 @@ func TestIncludeOpensNestedRepo(t *testing.T) {
 			t.Errorf("an included clone is not left out: %+v", l)
 		}
 	}
+	if len(srv.nestedRepos()) != 0 {
+		t.Errorf("include clone: nestedRepos() = %v, want empty", srv.nestedRepos())
+	}
+	if srv.getIgnores().DirIgnored(dir, filepath.Join(dir, "clone")) ||
+		srv.pathIgnored(filepath.Join(dir, "clone", "c.go")) ||
+		srv.pathIgnored(filepath.Join(dir, "clone", "sub", "s.go")) {
+		t.Error("include clone: clone and its files are not ignored")
+	}
 
 	srv = New(newTestRegistry(t), dir, nil, nil)
 	srv.SetIncludes([]string{"clone/sub"})
@@ -147,6 +155,33 @@ func TestIncludeOpensNestedRepo(t *testing.T) {
 	idx = srv.getIndex()
 	if len(idx.Lookup("Sub")) == 0 || len(idx.Lookup("Cloned")) != 0 {
 		t.Error("include clone/sub: only that path is indexed")
+	}
+	found := false
+	for _, n := range srv.nestedRepos() {
+		if n.Dir == "clone" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("include clone/sub: nestedRepos() = %v, want clone still listed", srv.nestedRepos())
+	}
+	if !srv.getIgnores().DirIgnored(dir, filepath.Join(dir, "clone")) {
+		t.Error("include clone/sub: clone dir should still be in the ignore set")
+	}
+	if !srv.pathIgnored(filepath.Join(dir, "clone", "c.go")) {
+		t.Error("include clone/sub: clone/c.go should be ignored")
+	}
+	if srv.pathIgnored(filepath.Join(dir, "clone", "sub", "s.go")) {
+		t.Error("include clone/sub: clone/sub/s.go should not be ignored")
+	}
+	leftOut := false
+	for _, l := range srv.IndexCost().LeftOut {
+		if l.Dir == "clone" {
+			leftOut = true
+		}
+	}
+	if !leftOut {
+		t.Error("include clone/sub: clone should still be reported left out")
 	}
 }
 

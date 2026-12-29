@@ -197,3 +197,51 @@ func TestUsageLogRecordsInclude(t *testing.T) {
 		t.Errorf("include not recorded: %s", lines[1])
 	}
 }
+
+func nestedRepoQueryFixture(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	dir := writeTree(t, map[string]string{
+		"app.go":           "package p\n\nfunc App() {}\n",
+		"clone/c.go":       "package c\n\nfunc Cloned() {}\n",
+		"clone/sub/s.go":   "package sub\n\nfunc Sub() {}\n",
+		"clone/.gitignore": "gen/\n",
+		"clone/gen/g.go":   "package gen\n\nfunc Gen() {}\n",
+	})
+	for _, d := range []string{dir, filepath.Join(dir, "clone")} {
+		if out, err := exec.Command("git", "-C", d, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	return dir
+}
+
+// A server include naming only a subpath of a nested repo scopes the
+// query tree to that subpath, matching the index build.
+func TestIncludeSubpathScopesNestedRepoQuery(t *testing.T) {
+	dir := nestedRepoQueryFixture(t)
+	s := startSessionWith(t, dir, nil, nil, func(srv *Server) {
+		srv.SetIncludes([]string{"clone/sub"})
+	})
+	defer s.close()
+	s.request("initialize", map[string]any{})
+	// The per-query include opens the dead end; the server include
+	// decides whether clone is still in e.nested from the build.
+	_, text := leftOutWith(t, s, "func", "clone/sub")
+	if !strings.Contains(text, "Sub") || strings.Contains(text, "Cloned") || strings.Contains(text, "Gen") {
+		t.Errorf("include clone/sub: query should return Sub only:\n%s", text)
+	}
+
+	dir = nestedRepoQueryFixture(t)
+	s2 := startSessionWith(t, dir, nil, nil, func(srv *Server) {
+		srv.SetIncludes([]string{"clone"})
+	})
+	defer s2.close()
+	s2.request("initialize", map[string]any{})
+	_, text = leftOutWith(t, s2, "func", "clone")
+	if !strings.Contains(text, "Sub") || !strings.Contains(text, "Cloned") {
+		t.Errorf("include clone: query should return Sub and Cloned:\n%s", text)
+	}
+}

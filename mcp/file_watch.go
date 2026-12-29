@@ -256,8 +256,17 @@ func (s *Server) addWatchDirs(w watchAdder, root string) int {
 			return filepath.SkipDir
 		}
 		// Don't spend watch descriptors on trees the index excludes.
+		// An include that covers this dir opens it; one that only
+		// leads into it is stepped through without watching the
+		// ancestor itself, so only the covered subtree is watched.
 		if path != root && s.getIgnores().DirIgnored(wroot, path) {
-			return filepath.SkipDir
+			if s.includeCovers(path) {
+				// fall through and watch it
+			} else if s.includeOnWay(path) {
+				return nil
+			} else {
+				return filepath.SkipDir
+			}
 		}
 		if _, ok := b.watched[path]; ok {
 			return nil

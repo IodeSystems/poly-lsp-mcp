@@ -42,10 +42,18 @@ type upgrader struct {
 	// refused says why a build is refused after failing before, "" when
 	// it is not (upgradeRefused; see rollback.go).
 	refused func(build string) string
+	// noticeRefused reports a refusal to connected clients, with the
+	// build and the reason; serve.go overrides the log-only default
+	// with an in-band notice. Not called for "already upgrading",
+	// which is noise from a second asker of an in-flight move.
+	noticeRefused func(build, reason string)
 }
 
 func newUpgrader(run func(UpgradeRequest) error) *upgrader {
-	return &upgrader{run: run, probe: ProbeBuild, selfTime: VCSTime(), refused: upgradeRefused}
+	return &upgrader{run: run, probe: ProbeBuild, selfTime: VCSTime(), refused: upgradeRefused,
+		noticeRefused: func(build, reason string) {
+			log.Printf("daemon: upgrade to %s refused: %s", build, reason)
+		}}
 }
 
 // request vets an upgrade and starts it. Refused: the same build, a move
@@ -57,15 +65,20 @@ func newUpgrader(run func(UpgradeRequest) error) *upgrader {
 // claimed to be.
 func (u *upgrader) request(req UpgradeRequest) UpgradeAnswer {
 	if req.Build == BuildID() {
+		u.noticeRefused(req.Build, "already this build")
 		return UpgradeAnswer{Reason: "already this build"}
 	}
 	if req.Time != "" && u.selfTime != "" && req.Time < u.selfTime {
-		return UpgradeAnswer{Reason: "build " + req.Build + " is an older commit (" + req.Time + ") than this daemon's (" + u.selfTime + ")"}
+		reason := "build " + req.Build + " is an older commit (" + req.Time + ") than this daemon's (" + u.selfTime + ")"
+		u.noticeRefused(req.Build, reason)
+		return UpgradeAnswer{Reason: reason}
 	}
 	if why := u.refused(req.Build); why != "" {
+		u.noticeRefused(req.Build, why)
 		return UpgradeAnswer{Reason: why}
 	}
 	if st, err := os.Stat(req.Exe); err != nil || !st.Mode().IsRegular() {
+		u.noticeRefused(req.Build, "no binary at "+req.Exe)
 		return UpgradeAnswer{Reason: "no binary at " + req.Exe}
 	}
 	u.mu.Lock()
@@ -86,18 +99,19 @@ func (u *upgrader) request(req UpgradeRequest) UpgradeAnswer {
 		}()
 		got := u.probe(req.Exe)
 		if got == "" {
-			log.Printf("daemon: upgrade to %s refused: %s did not say which build it is", req.Build, req.Exe)
+			u.noticeRefused(req.Build, req.Exe+" did not say which build it is")
 			return
 		}
 		if req.Build != "" && got != req.Build {
-			log.Printf("daemon: upgrade refused: %s is build %s, not %s (replaced meanwhile?)", req.Exe, got, req.Build)
+			u.noticeRefused(got, req.Exe+" is build "+got+", not "+req.Build+" (replaced meanwhile?)")
 			return
 		}
 		if got == BuildID() {
+			u.noticeRefused(got, "already this build")
 			return
 		}
 		if why := u.refused(got); why != "" {
-			log.Printf("daemon: upgrade refused: %s", why)
+			u.noticeRefused(got, why)
 			return
 		}
 		req.Build = got

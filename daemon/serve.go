@@ -168,6 +168,10 @@ func Serve(cfg Config) error {
 	cfg.Reg.LoadCache()
 
 	h.up = newUpgrader(h.blueGreen)
+	h.up.noticeRefused = func(build, reason string) {
+		h.notice("warning", map[string]any{"state": "refused", "build": build, "reason": reason,
+			"message": fmt.Sprintf("poly-lsp daemon upgrade to %s refused: %s", build, reason)})
+	}
 	handler, err := h.handler()
 	if err != nil {
 		_ = ln.Close()

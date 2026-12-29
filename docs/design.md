@@ -406,7 +406,9 @@ warm index, one child-LSP fleet, one parse cache for every client. README
   never free during the swap; green renames its socket over the main path
   (the path always names a listener). Upgrades are refused when not newer by
   `vcs.time`; a build that fails twice is refused (`upgrade-failures.json`);
-  `exe.prev` keeps the last good binary.
+  `exe.prev` keeps the last good binary. A refused upgrade is notified to
+  connected clients in-band (`notifications/message`, state `refused`)
+  on the same channel as the `upgrading`/`failed` notices.
 - **Defaults hold in daemon mode with no client flags** (v0.5.1). The daemon
   ignores a client's lifecycle flags (`--lsp-*`, `--proactive-open`,
   `--max-files`), so the safe values are the defaults of the daemon's own

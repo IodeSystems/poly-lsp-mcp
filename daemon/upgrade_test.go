@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -151,4 +152,112 @@ func TestWatchSelfAsksForAnUpgradeWhenTheBinaryIsReplaced(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no upgrade after the binary was replaced")
 	}
+}
+
+// Every vetting refusal reaches connected clients through noticeRefused
+// (one notice per refusal, carrying the build and the reason), except a
+// second ask while an upgrade is already running. The /upgrade reply
+// keeps its Reason unchanged.
+func TestUpgradeRefusalNotices(t *testing.T) {
+	t.Setenv(HomeEnv, t.TempDir()) // the refused-builds record
+	ran := make(chan UpgradeRequest, 4)
+	u := newUpgrader(func(r UpgradeRequest) error { ran <- r; return nil })
+	u.selfTime = "2026-10-24T00:00:00Z"
+	u.refused = func(build string) string {
+		if build == "banned/1" {
+			return "build banned/1 failed to come up 2 times; it is refused"
+		}
+		return ""
+	}
+	type notice struct{ build, reason string }
+	var mu sync.Mutex
+	var notices []notice
+	u.noticeRefused = func(build, reason string) {
+		mu.Lock()
+		notices = append(notices, notice{build, reason})
+		mu.Unlock()
+	}
+	snapshot := func() []notice {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]notice(nil), notices...)
+	}
+	want := 0
+	check := func(build, reason string) {
+		t.Helper()
+		got := snapshot()
+		if len(got) != want+1 {
+			t.Fatalf("notices = %v, want %d (one more)", got, want+1)
+		}
+		want++
+		if last := got[len(got)-1]; last.build != build || !strings.Contains(last.reason, reason) {
+			t.Fatalf("notice = %+v, want build %q reason containing %q", last, build, reason)
+		}
+	}
+	exe := fakeBinary(t, "x")
+
+	refused := func(req UpgradeRequest, build, reason string) {
+		t.Helper()
+		a := u.request(req)
+		if a.Accepted || !strings.Contains(a.Reason, reason) {
+			t.Fatalf("request %+v = %+v, want refused containing %q", req, a, reason)
+		}
+		check(build, reason)
+		if last := snapshot()[len(snapshot())-1]; last.reason != a.Reason {
+			t.Fatalf("notice reason %q != reply reason %q", last.reason, a.Reason)
+		}
+	}
+	refused(UpgradeRequest{Exe: exe, Build: BuildID()}, BuildID(), "already this build")
+	refused(UpgradeRequest{Exe: exe, Build: "old/1", Time: "2026-01-01T00:00:00Z"}, "old/1", "older commit")
+	refused(UpgradeRequest{Exe: exe, Build: "banned/1"}, "banned/1", "failed to come up 2 times")
+	refused(UpgradeRequest{Exe: filepath.Join(t.TempDir(), "gone"), Build: "missing/1"}, "missing/1", "no binary at")
+
+	// Already upgrading: a second asker gets a refusal, but no notice.
+	started := make(chan struct{}, 1)
+	releaseProbe := make(chan struct{})
+	u.probe = func(string) string { started <- struct{}{}; <-releaseProbe; return "pending/1" }
+	if a := u.request(UpgradeRequest{Exe: exe, Build: "pending/1", Why: "test"}); !a.Accepted {
+		t.Fatalf("pending upgrade not accepted: %+v", a)
+	}
+	<-started
+	if a := u.request(UpgradeRequest{Exe: exe, Build: "other/2", Why: "test"}); a.Accepted ||
+		!strings.Contains(a.Reason, "already upgrading to pending/1") {
+		t.Fatalf("second request = %+v, want already upgrading", a)
+	}
+	if n := len(snapshot()); n != want {
+		t.Fatalf("pending refusal notified: %d notices, want %d", n, want)
+	}
+	close(releaseProbe)
+	waitIdle(t, u)
+	select {
+	case r := <-ran:
+		if r.Build != "pending/1" {
+			t.Fatalf("ran %+v", r)
+		}
+	default:
+		t.Fatal("pending upgrade did not run")
+	}
+
+	// Probe-goroutine refusals: accepted synchronously, refused once
+	// the candidate says what it is. An empty claimed build reaches the
+	// probed-build checks, which the sync and mismatch checks pre-empt
+	// for a named claim.
+	probeRefused := func(probed, claimed, build, reason string) {
+		t.Helper()
+		u.probe = func(string) string { return probed }
+		if a := u.request(UpgradeRequest{Exe: exe, Build: claimed, Why: "test"}); !a.Accepted {
+			t.Fatalf("request for %q not accepted synchronously: %+v", claimed, a)
+		}
+		waitIdle(t, u)
+		check(build, reason)
+		select {
+		case r := <-ran:
+			t.Fatalf("ran an upgrade the probe refused: %+v", r)
+		default:
+		}
+	}
+	probeRefused("", "silent/1", "silent/1", "did not say which build it is")
+	probeRefused("actual/2", "claimed/1", "actual/2", "is build actual/2, not claimed/1")
+	probeRefused(BuildID(), "", BuildID(), "already this build")
+	probeRefused("banned/1", "", "banned/1", "failed to come up 2 times")
 }

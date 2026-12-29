@@ -825,11 +825,21 @@ func (s *Server) buildIndex() error {
 	// such a repo: DirIgnored/KnownIgnored would prune the covered
 	// subpath before that predicate runs. The watcher set below keeps
 	// every nested repo and steps through OnWay ones instead. A fresh
-	// LoadIgnores: WithExcludes mutates its set in place.
-	buildIgn := s.withNestedDirs(root, git.LoadIgnores(root), func(n git.Nested) bool {
-		return !s.includes.Covers(n.Dir) && !s.includes.OnWay(n.Dir)
-	})
+	// LoadIgnores: WithExcludes mutates its set in place. Only when a
+	// nested repo actually needs scoping: otherwise the build uses
+	// the watcher set, as before, and no second git run is spent.
 	ign := s.withClientDirs(root, snapshot)
+	buildIgn := ign
+	if manifest != nil {
+		for _, n := range manifest.Nested {
+			if s.includes.Covers(n.Dir) || s.includes.OnWay(n.Dir) {
+				buildIgn = s.withNestedDirs(root, git.LoadIgnores(root), func(n git.Nested) bool {
+					return !s.includes.Covers(n.Dir) && !s.includes.OnWay(n.Dir)
+				})
+				break
+			}
+		}
+	}
 	s.setIgnores(ign)
 	s.indexBuilds++
 	cost := symbols.NewBuildCost()

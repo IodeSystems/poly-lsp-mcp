@@ -317,9 +317,30 @@ func (m *Manager) StopAll(reason string) int {
 	return n
 }
 
+// SetLifecycle replaces the per-Manager Lifecycle policy of a running
+// Manager. The next checkLifecycle pass uses the new values. It is safe
+// to call concurrently with checkLifecycle: the value is stored under
+// m.mu and read under m.mu.RLock there.
+//
+// The monitor ticker reads Interval once, when the monitor starts, so
+// changing Interval here does not retime a running monitor; callers
+// reconfiguring a running Manager keep Interval unchanged. Fleet's
+// process-wide rules are not affected.
+func (m *Manager) SetLifecycle(lc Lifecycle) {
+	m.mu.Lock()
+	m.Lifecycle = lc
+	m.mu.Unlock()
+}
+
 // monitor applies Lifecycle every Interval until Shutdown.
 func (m *Manager) monitor() {
-	t := time.NewTicker(m.Lifecycle.interval())
+	// Read Interval once, under m.mu, so a concurrent SetLifecycle
+	// cannot race this initial read; the ticker period is fixed
+	// for the monitor's lifetime.
+	m.mu.RLock()
+	interval := m.Lifecycle.interval()
+	m.mu.RUnlock()
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
@@ -342,10 +363,10 @@ type candidate struct {
 // pressure and the process-wide rules run in Fleet.check. Exposed to tests through
 // the package; the monitor calls it on a ticker.
 func (m *Manager) checkLifecycle() {
-	lc := m.Lifecycle
 	now := time.Now()
 
 	m.mu.RLock()
+	lc := m.Lifecycle
 	var cands []candidate
 	pids := map[childKey]int{}
 	for k, child := range m.children {

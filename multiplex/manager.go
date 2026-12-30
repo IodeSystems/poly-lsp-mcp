@@ -52,7 +52,8 @@ type Manager struct {
 	RestartMaxAttempts    int
 
 	// Lifecycle policy. Zero value = all off (the pre-lifecycle
-	// behavior). Set before Start.
+	// behavior). Set before Start; a running Manager is reconfigured
+	// with SetLifecycle instead of assigning this field.
 	Lifecycle Lifecycle
 
 	// Fleet applies the process-wide rules (MaxChildren, RSSBudgetPct,

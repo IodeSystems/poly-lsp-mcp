@@ -3,6 +3,7 @@ package multiplex
 import (
 	"context"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,6 +86,73 @@ func TestIdleStopReapsAndWakesOnRoute(t *testing.T) {
 	st = status(t, m)
 	if st.State != "running" || st.Starts != 1 || st.CrashRestarts != 0 {
 		t.Fatalf("after wake: %+v", st)
+	}
+}
+
+func TestSetLifecycleReconfiguresRunningManager(t *testing.T) {
+	// startStub forces Interval=time.Hour, keeping the background
+	// monitor out of the way; checkLifecycle is called directly.
+	m := startStub(t, Lifecycle{IdleStop: time.Hour})
+	if m.RouteByURI(stubURI) == nil {
+		t.Fatal("no child")
+	}
+	time.Sleep(5 * time.Millisecond)
+	m.checkLifecycle()
+	if st := status(t, m); st.State != "running" || st.IdleStops != 0 {
+		t.Fatalf("long IdleStop should not stop: %+v", st)
+	}
+
+	// Enabling idle stop takes effect on the next check.
+	m.SetLifecycle(Lifecycle{IdleStop: time.Millisecond, Interval: time.Hour})
+	time.Sleep(5 * time.Millisecond)
+	m.checkLifecycle()
+	if st := status(t, m); st.State != "stopped" || st.IdleStops != 1 || st.LastStop != StopIdle {
+		t.Fatalf("after SetLifecycle(IdleStop=1ms): %+v", st)
+	}
+
+	// Disabling idle stop likewise: a woken child must not be stopped
+	// by the next check.
+	if m.RouteByURI(stubURI) == nil {
+		t.Fatal("wake after SetLifecycle stop failed")
+	}
+	m.SetLifecycle(Lifecycle{Interval: time.Hour}) // IdleStop zero: off
+	time.Sleep(5 * time.Millisecond)
+	m.checkLifecycle()
+	if st := status(t, m); st.State != "running" || st.IdleStops != 1 {
+		t.Fatalf("after SetLifecycle(IdleStop off): %+v", st)
+	}
+
+	// Reconfiguring concurrently with lifecycle checks must be
+	// race-free under -race. Both IdleStop values are far above the
+	// child's idle time, so the child stays running regardless of
+	// interleaving; the race detector still sees every
+	// SetLifecycle write against checkLifecycle's read.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			if i%2 == 0 {
+				m.SetLifecycle(Lifecycle{IdleStop: time.Hour, Interval: time.Hour})
+			} else {
+				m.SetLifecycle(Lifecycle{Interval: time.Hour})
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			m.checkLifecycle()
+		}
+	}()
+	wg.Wait()
+
+	// The last configuration still takes effect on the next check.
+	m.SetLifecycle(Lifecycle{IdleStop: time.Millisecond, Interval: time.Hour})
+	time.Sleep(5 * time.Millisecond)
+	m.checkLifecycle()
+	if st := status(t, m); st.State != "stopped" || st.IdleStops != 2 || st.LastStop != StopIdle {
+		t.Fatalf("after concurrent reconfig, SetLifecycle(IdleStop=1ms): %+v", st)
 	}
 }
 

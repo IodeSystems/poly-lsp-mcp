@@ -43,7 +43,10 @@ type match struct {
 // edgeKinds are the reference kinds BuildRows queries per direction.
 // F5: a bare-edge selector lands on far nodes, so the kind is no longer
 // in the row's type field. Querying per kind and tagging it from the
-// selector keeps the edge's kind intact.
+// selector keeps the edge's kind intact. The data-flow kinds
+// (read/write/ptr) ride the same sweep: an unclassified site matches
+// none of them, so the sweep adds no rows for selectors that do not
+// name one.
 var edgeKinds = []string{"call", "type", "import", "read", "write", "ptr"}
 
 // queryDoc is one mcp.QueryJSON document.

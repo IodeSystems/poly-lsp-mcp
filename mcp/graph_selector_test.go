@@ -884,6 +884,8 @@ func TestDataFlowKindVocabularyAndAdditive(t *testing.T) {
 	for _, sel := range []string{
 		`#'main.go#C'::in.read`, `#'main.go#C'::in.write`, `#'main.go#C'::in.ptr`,
 		`#'main.go#A'::out.read`, `#'main.go#A'::out.write`, `#'main.go#A'::out.ptr`,
+		// Data-flow composes with the other axes, not just bare.
+		`#'main.go#A'::out.call.read`, `#'main.go#C'::in.type.write`,
 	} {
 		_ = query(t, s, map[string]any{"selector": sel})
 	}

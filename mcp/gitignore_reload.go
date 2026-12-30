@@ -29,11 +29,8 @@ type gitignoreReload struct {
 	flushMu sync.Mutex // one flush at a time
 }
 
-// queueGitignoreReload records an event on a .gitignore and (re)arms the
-// debounce timer. The window slides with each event — a burst whose
-// delivery takes longer than gitignoreReloadDelay under load still
-// coalesces into one flush, after a quiet interval, instead of
-// flushing mid-burst and then flushing again for the remainder.
+// queueGitignoreReload records an event on a .gitignore and starts the
+// debounce timer when none is running.
 func (s *Server) queueGitignoreReload(path string) {
 	r := &s.ignoreReload
 	r.mu.Lock()
@@ -44,14 +41,6 @@ func (s *Server) queueGitignoreReload(path string) {
 	r.pending[path] = true
 	if r.timer == nil {
 		r.timer = time.AfterFunc(gitignoreReloadDelay, s.flushGitignoreReload)
-	} else if !r.timer.Stop() {
-		// The timer already fired: flushGitignoreReload is running or
-		// about to take pending under r.mu, and this event was recorded
-		// before it takes pending, so it is included in that flush.
-		// Re-arming here would leave a second timer that flush's
-		// pending reset cannot see.
-	} else {
-		r.timer.Reset(gitignoreReloadDelay)
 	}
 }
 

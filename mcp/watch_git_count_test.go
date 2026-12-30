@@ -137,21 +137,6 @@ func TestGitignoreBurstRunsGitOnce(t *testing.T) {
 		}
 		s.handleWatchEvent(nil, fsnotify.Event{Name: gi, Op: fsnotify.Write}, pending, &mu)
 	}
-	// Poll for the flush rather than trusting a fixed sleep: the
-	// sliding debounce fires gitignoreReloadDelay after the LAST
-	// event, and under parallel-package load that goroutine can be
-	// scheduled late. Waiting for the first git call, then a quiet
-	// interval, asserts exactly-one without a timing margin.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if b, err := os.ReadFile(c.log); err == nil && strings.Contains(string(b), "ls-files") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no git ls-files within 10s of the burst; calls so far: %q", c.calls(t))
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 	settle(gitignoreReloadDelay)
 	if got := c.calls(t); lsFiles(got) != 1 || len(got) != 1 {
 		t.Errorf("20 .gitignore writes ran git %q, want one ls-files", got)

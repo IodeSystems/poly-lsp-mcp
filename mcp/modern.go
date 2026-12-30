@@ -535,7 +535,8 @@ func handleModernNodeQuery(s *Server, sess sessionID, args json.RawMessage) ([]C
 }
 
 // refTypeLabel spells an edge node back as the selector that names it —
-// "::in.param.call". This IS the row's `type` in a result, so a caller
+// "::in.param.call", plus ".read"/".write"/".ptr" when the site is
+// classified on the data-flow axis. This IS the row's `type` in a result, so a caller
 // can copy it straight back into a query; the zero-result hint uses the
 // same rendering, which is what keeps the two from drifting into
 // different vocabularies for the same edge.

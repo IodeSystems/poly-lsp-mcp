@@ -2003,6 +2003,9 @@ func parseFragmentSpec(text string) (*grepSpec, error) {
 	return g, nil
 }
 
+// validRefClass reports whether c names a class on one of the three
+// reference axes: KIND (.call/.type/.import/.implements), POSITION
+// (.return/.param/.field/.var) or DATA-FLOW (.read/.write/.ptr).
 func validRefClass(c string) bool {
 	switch c {
 	case "call", "type", "import", "implements": // the KIND axis

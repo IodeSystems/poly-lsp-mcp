@@ -26,7 +26,8 @@ import (
 // (read/write/ptr). They compose in the selector as ::in.return.type —
 // position filters any kind, not just type — and DataFlow is consulted
 // only when a selector names a data-flow class, so selectors that do
-// not answer byte-for-byte what they did before DataFlow existed.
+// not name one answer byte-for-byte what they did before DataFlow
+// existed.
 // "" means the site is not (yet) classified on that axis.
 type SiteClass struct {
 	Kind     string

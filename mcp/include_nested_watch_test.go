@@ -12,7 +12,7 @@ import (
 // subpath: the nested repo itself stays in the ignore set, so
 // addWatchDirs steps through it without watching it, and child events
 // outside the subpath are rejected.
-func TestIncludeSubpathScopesNestedRepoWatch(t *testing.T) {
+func TestIncludeNestedRepoScopesWatcher(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}

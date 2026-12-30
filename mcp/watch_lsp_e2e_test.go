@@ -88,6 +88,13 @@ func TestOutOfBandRewriteDoesNotStrandTheChildLSP(t *testing.T) {
 		t.Fatalf("proactive open: %v", err)
 	}
 
+	// Proactive open only sends didOpen. Wait for gopls to publish
+	// and go quiet on both files before rewriting them, so the
+	// rewrite and the edit below measure gopls's response to their
+	// own changes, not its first publish under full-suite load.
+	waitPublished(t, srv, filepath.Join(dir, "harness.go"))
+	waitPublished(t, srv, filepath.Join(dir, "runtime.go"))
+
 	// The rebase. Neither write goes through the tool.
 	write("harness.go", "package x\n\nfunc systemFor(tools []string, exec string, wt int) string {\n\t_, _ = exec, wt\n\treturn tools[0]\n}\n")
 	write("runtime.go", "package x\n\nfunc rebuild() string {\n\treturn systemFor(nil, \"\", 0)\n}\n")
@@ -108,6 +115,13 @@ func TestOutOfBandRewriteDoesNotStrandTheChildLSP(t *testing.T) {
 	if !pushed("harness.go") {
 		t.Fatal("watcher never pushed the out-of-band harness.go to the child LSP")
 	}
+
+	// The watcher push is server-side only: wait for gopls to publish
+	// and go quiet on the rewritten files before editing, so the
+	// edit's 15s diagnostic wait does not race the publishes for the
+	// out-of-band rewrite.
+	waitPublished(t, srv, filepath.Join(dir, "harness.go"))
+	waitPublished(t, srv, filepath.Join(dir, "runtime.go"))
 
 	// Now edit runtime.go through the tool, the way the session did.
 	// Appending a comment changes nothing semantically: any error here is

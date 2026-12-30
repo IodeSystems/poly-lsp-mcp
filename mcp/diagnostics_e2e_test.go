@@ -74,6 +74,14 @@ func TestNodeEditSurfacesGoplsDiagnostics(t *testing.T) {
 	sess.request("initialize", map[string]any{})
 	sess.notify("notifications/initialized", map[string]any{})
 
+	// Settle gopls on the clean file before editing: proactive open is
+	// off, so open it as an earlier tool call would, then wait for its
+	// first publish and quiet. The edit's 8s diagnostic wait then
+	// measures only the edited publish, not gopls's first publish
+	// under full-suite load.
+	openOnChild(t, sess, mainPath)
+	waitPublished(t, srv, mainPath)
+
 	// Rewrite the file to call an undeclared function: the kind of
 	// error gopls will publish immediately as a diagnostic.
 	broken := "package main\n\nfunc main() {\n\tdoesNotExist()\n}\n"

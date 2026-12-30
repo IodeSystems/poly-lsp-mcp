@@ -463,7 +463,7 @@ func (s *Server) watchRefreshFile(path string) {
 		return
 	}
 	content, err := os.ReadFile(path)
-	if err != nil || len(content) > maxScanSize {
+	if err != nil || len(content) > maxScanSize || symbols.IsLeftOut(filepath.Base(path), content) {
 		s.removeFileFromIndex(path)
 		s.notifyChildOfExternalDelete(path)
 		return

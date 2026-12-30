@@ -859,6 +859,22 @@ func minified(base string) bool {
 	return i > 0 && i+len(".min.") < len(base)
 }
 
+// IsLeftOut reports whether the build leaves a file out on name or
+// content grounds alone: a *.min.* base name or a Git LFS pointer
+// prefix. It is the single definition shared by the build walk and
+// the file watcher, so a watched edit cannot drift from what a fresh
+// build would hold.
+//
+// Size is deliberately not part of it: each caller keeps its own cap
+// (the build on fi.Size(), the watcher on len(content)), and a nil
+// content checks the name only — the build walk's minified site, where
+// the file has not been read yet. --include forcing is likewise the
+// caller's: the build checks it before calling, the watcher has no
+// include awareness.
+func IsLeftOut(base string, content []byte) bool {
+	return minified(base) || bytes.HasPrefix(content, lfsPointer)
+}
+
 // BuildOption tunes Build. Variadic so callers without special needs
 // can keep using the bare two-argument form.
 type BuildOption func(*buildConfig)
@@ -1115,7 +1131,7 @@ func Build(root string, reg *config.Registry, opts ...BuildOption) (*Index, erro
 			return nil
 		}
 		forced := inc.Covers(rel)
-		if !forced && minified(filepath.Base(path)) {
+		if !forced && IsLeftOut(filepath.Base(path), nil) {
 			cfg.cost.LeaveOut(rel, LeftMinified)
 			return nil
 		}
@@ -1173,7 +1189,7 @@ func Build(root string, reg *config.Registry, opts ...BuildOption) (*Index, erro
 		}
 		// Checked on the read already done: a pointer is a few hundred
 		// bytes, so no separate open.
-		if !forced && bytes.HasPrefix(content, lfsPointer) {
+		if !forced && IsLeftOut(filepath.Base(path), content) {
 			cfg.cost.LeaveOut(rel, LeftLFS)
 			return nil
 		}

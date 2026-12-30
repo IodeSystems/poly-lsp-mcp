@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +70,77 @@ func TestWatchRefreshFileUpdatesIndex(t *testing.T) {
 	if len(idx.Lookup("Foo")) != 0 {
 		t.Error("stale Foo still in index after refresh")
 	}
+	// The refreshed entry must match a fresh build of the same content.
+	reg, err := config.Default().Build()
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	fresh, err := symbols.Build(dir, reg)
+	if err != nil {
+		t.Fatalf("fresh build: %v", err)
+	}
+	if got, want := idx.Lookup("Bar"), fresh.Lookup("Bar"); !reflect.DeepEqual(got, want) {
+		t.Errorf("refreshed Bar sites = %+v, want fresh build %+v", got, want)
+	}
+}
+
+func TestWatchRefreshFileLeftOutIsRemoval(t *testing.T) {
+	t.Run("minified", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "app.min.js")
+		body := []byte("function MinName(){}\n")
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv := newIndexedServer(t, dir)
+		// Seed a stale entry as a forced (--include) build would have
+		// left: the watcher has no include awareness, so it must evict.
+		srv.refreshFileInIndex(path, body)
+		if len(srv.getIndex().Lookup("MinName")) == 0 {
+			t.Fatal("setup: MinName not seeded")
+		}
+		srv.watchRefreshFile(path)
+		if got := srv.getIndex().Lookup("MinName"); len(got) != 0 {
+			t.Errorf("MinName still indexed after minified refresh: %+v", got)
+		}
+	})
+	t.Run("lfs pointer", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.go")
+		if err := os.WriteFile(path, []byte("package p\nfunc Foo() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv := newIndexedServer(t, dir)
+		if len(srv.getIndex().Lookup("Foo")) == 0 {
+			t.Fatal("setup: Foo not indexed")
+		}
+		lfs := "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 123\n"
+		if err := os.WriteFile(path, []byte(lfs), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv.watchRefreshFile(path)
+		if got := srv.getIndex().Lookup("Foo"); len(got) != 0 {
+			t.Errorf("Foo still indexed after LFS-pointer refresh: %+v", got)
+		}
+	})
+	t.Run("over size", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.go")
+		if err := os.WriteFile(path, []byte("package p\nfunc Big() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv := newIndexedServer(t, dir)
+		if len(srv.getIndex().Lookup("Big")) == 0 {
+			t.Fatal("setup: Big not indexed")
+		}
+		if err := os.WriteFile(path, []byte("package p\nfunc Big() {}\n"+strings.Repeat(" ", maxScanSize)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		srv.watchRefreshFile(path)
+		if got := srv.getIndex().Lookup("Big"); len(got) != 0 {
+			t.Errorf("Big still indexed after over-size refresh: %+v", got)
+		}
+	})
 }
 
 func TestWatchRefreshFileVanishedIsRemoval(t *testing.T) {

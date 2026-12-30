@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -122,8 +123,11 @@ func TestConflictSideRowShapeMatchesMergedFile(t *testing.T) {
 		return out
 	}
 	for _, m := range side {
-		if _, ok := m["node"].(string); !ok || m["type"] != "func" {
+		node, ok := m["node"].(string)
+		if !ok || m["type"] != "func" {
 			t.Errorf("side row lacks a side-tagged address/type: %v", m)
+		} else if !strings.Contains(node, "::mine#") {
+			t.Errorf("side row address %q is not side-tagged ::mine#", node)
 		}
 		if _, ok := m["@"].([]any); !ok {
 			t.Errorf("side row lacks @: %v", m)
@@ -137,5 +141,43 @@ func TestConflictSideRowShapeMatchesMergedFile(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The same name declared in two regions of one side mints exactly one
+// side-tagged row (first occurrence wins), not one per region.
+func TestConflictSideDuplicateAcrossRegionsDedups(t *testing.T) {
+	src := "package side\n\n" +
+		"<<<<<<< HEAD\n" + // 3
+		"type Dup int\n" + // 4
+		"func DupFunc() {}\n" + // 5
+		"=======\n" + // 6
+		"func TheirsOnly() {}\n" + // 7
+		">>>>>>> feature/x\n\n" + // 8, 9 blank
+		"<<<<<<< HEAD\n" + // 10
+		"type Dup int\n" + // 11
+		"func DupFunc() {}\n" + // 12
+		"=======\n" + // 13
+		"func TheirsSecond() {}\n" + // 14
+		">>>>>>> other\n" // 15
+	s, dir := startModern(t)
+	defer s.close()
+	if err := os.WriteFile(filepath.Join(dir, "dup.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	qt := query(t, s, map[string]any{"selector": "#'dup.go'::mine type", "limit": 10})
+	if len(qt.Matches) != 1 || qt.Matches[0].Node != "dup.go::mine#Dup" || qt.Matches[0].Class != "type" {
+		t.Fatalf("mine type: got %v, want exactly one dup.go::mine#Dup (type)", nodes(qt))
+	}
+	if len(qt.Matches[0].At) != 2 || qt.Matches[0].At[0] != 4 || qt.Matches[0].At[1] != 4 {
+		t.Errorf("mine Dup @ = %v, want [4 4] (first region)", qt.Matches[0].At)
+	}
+	qf := query(t, s, map[string]any{"selector": "#'dup.go'::mine func", "limit": 10})
+	if len(qf.Matches) != 1 || qf.Matches[0].Node != "dup.go::mine#DupFunc" || qf.Matches[0].Class != "func" {
+		t.Fatalf("mine func: got %v, want exactly one dup.go::mine#DupFunc (func)", nodes(qf))
+	}
+	if len(qf.Matches[0].At) != 2 || qf.Matches[0].At[0] != 5 || qf.Matches[0].At[1] != 5 {
+		t.Errorf("mine DupFunc @ = %v, want [5 5] (first region)", qf.Matches[0].At)
 	}
 }

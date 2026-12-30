@@ -447,6 +447,13 @@ type engine struct {
 	// counted once per host.
 	countedFrag map[string]map[string]bool
 
+	// sideSymSeen: side-symbol paths already minted for this query,
+	// keyed "side\x00sym". loadSideSymbols runs once per side node
+	// (per conflict region), so a local seen set would mint the same
+	// (side, sym) once per region; the engine-level set makes dedup
+	// per (side, symbol path) across all regions, first occurrence wins.
+	sideSymSeen map[string]bool
+
 	// commentCache: the generated ::comment node per host (see commentOf).
 	commentCache map[*treeNode]*treeNode
 

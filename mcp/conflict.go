@@ -462,7 +462,9 @@ func (e *engine) loadSideSymbols(n *treeNode) {
 		return
 	}
 	bySym := make(map[string]*treeNode, len(syms))
-	seen := make(map[string]bool, len(syms))
+	if e.sideSymSeen == nil {
+		e.sideSymSeen = make(map[string]bool)
+	}
 	for i, sym := range syms {
 		if outlineSkipClasses[sym.Class] {
 			continue
@@ -470,30 +472,39 @@ func (e *engine) loadSideSymbols(n *treeNode) {
 		if sym.DeclStartLine < layout.recon[0] || sym.DeclStartLine > layout.recon[1] {
 			continue
 		}
-		if seen[sym.Sym] {
+		// Dedup is per (side, symbol path) across the whole file, not
+		// per region: the same name declared in two regions of one
+		// side mints exactly one child, at its first occurrence in
+		// region (source) order. The parser disambiguates same-named
+		// siblings in the reconstruction as Dup[1]/Dup[2], so the
+		// dedup key (and the minted address) normalizes the [n]
+		// suffix away: after dedup the name is unique on this side.
+		normSym := normalizeSideSymPath(sym.Sym)
+		seenKey := side + "\x00" + normSym
+		if e.sideSymSeen[seenKey] {
 			continue
 		}
-		seen[sym.Sym] = true
+		e.sideSymSeen[seenKey] = true
 		at := [2]int{sym.DeclStartLine, sym.DeclEndLine}
 		if disk, ok := reconSpanToDisk(regions, side, sym.DeclStartLine, sym.DeclEndLine); ok {
 			at = disk
 		}
 		parent := n
-		if j := strings.LastIndex(sym.Sym, "."); j >= 0 {
-			if p, ok := bySym[sym.Sym[:j]]; ok {
+		if j := strings.LastIndex(normSym, "."); j >= 0 {
+			if p, ok := bySym[normSym[:j]]; ok {
 				parent = p
 			}
 		}
 		child := &treeNode{
 			class:     sym.Class,
-			leaf:      lastSeg(sym.Sym),
-			full:      sym.Sym,
+			leaf:      lastSeg(normSym),
+			full:      normSym,
 			alias:     sym.Alias,
 			commentAt: [2]int{sym.CommentStartLine, sym.CommentEndLine},
 			bodyAt:    sym.BodyStartLine,
 			nameAt:    [2]int{sym.NameStartLine, sym.NameStartCol},
 			file:      n.file,
-			sym:       sym.Sym,
+			sym:       normSym,
 			at:        at,
 			reconAt:   [2]int{sym.DeclStartLine, sym.DeclEndLine},
 			sideTag:   side,
@@ -503,9 +514,22 @@ func (e *engine) loadSideSymbols(n *treeNode) {
 			fileOrd:   n.fileOrd,
 			symOrd:    i + 1,
 		}
-		bySym[sym.Sym] = child
+		bySym[normSym] = child
 		parent.children = append(parent.children, child)
 	}
+}
+
+// normalizeSideSymPath strips the parser's "[n]" disambiguation suffix
+// from each dotted segment (Dup[1] -> Dup), keeping anonymous "[n]"
+// segments as-is. Side symbols dedup on the normalized path.
+func normalizeSideSymPath(sym string) string {
+	segs := strings.Split(sym, ".")
+	for i, seg := range segs {
+		if name, _ := parseSeg(seg); name != "" {
+			segs[i] = name
+		}
+	}
+	return strings.Join(segs, ".")
 }
 
 // sideOf maps a selector name onto the region's side. "mine" is git's "ours".

@@ -196,17 +196,25 @@ func (s *Server) resolveDefinition(abs string, line, col int) (defAbs string, de
 		return d.defAbs, d.defLine, d.found
 	}
 	d := s.resolveDefinitionUncached(abs, line, col)
-	s.defCachePut(gen, key, d)
+	if d.cacheable {
+		s.defCachePut(gen, key, d)
+	}
 	return d.defAbs, d.defLine, d.found
 }
 
 // defEntry is one memoized textDocument/definition answer. found mirrors
-// resolveDefinition's ok — a no-answer is cached too, so a site that does
-// not resolve is not re-asked within the same generation.
+// resolveDefinition's ok — a no-answer from a child that ANSWERED is
+// cached too, so a site that does not resolve is not re-asked within the
+// same generation. cacheable is false when no answer arrived at all (no
+// child, unreadable file, a Call that errored): a transient failure —
+// classically a cold child's first round-trip outrunning
+// lspResolveTimeout — must not be memoized, or every later query in the
+// generation keeps the lexical guess the timeout produced.
 type defEntry struct {
-	defAbs  string
-	defLine int
-	found   bool
+	defAbs    string
+	defLine   int
+	found     bool
+	cacheable bool
 }
 
 // defCacheGet returns the cached answer for key, dropping the whole cache
@@ -251,18 +259,31 @@ func (s *Server) resolveDefinitionUncached(abs string, line, col int) defEntry {
 	}
 	s.notifyChildOfOpen(child, uri, content)
 
-	ctx, cancel := context.WithTimeout(context.Background(), lspResolveTimeout)
-	defer cancel()
 	// LSP positions are 0-based; ours are 1-based.
-	raw, err := child.Call(ctx, "textDocument/definition", map[string]any{
+	params := map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"position":     map[string]any{"line": line - 1, "character": col - 1},
-	})
-	if err != nil {
-		return defEntry{}
+	}
+	// One retry on a failed Call: the first request to a cold child can
+	// outrun lspResolveTimeout while the child loads the workspace, and
+	// by the time it gives up the didOpen above has warmed it, so the
+	// retry answers in milliseconds. A dead child fails the retry at
+	// once (its done channel), so the retry costs nothing there.
+	var raw json.RawMessage
+	var callErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), lspResolveTimeout)
+		raw, callErr = child.Call(ctx, "textDocument/definition", params)
+		cancel()
+		if callErr == nil {
+			break
+		}
+	}
+	if callErr != nil {
+		return defEntry{} // not cacheable: a later query may find it warm
 	}
 	da, dl, ok := firstDefinition(raw)
-	return defEntry{defAbs: s.rootSpelling(da), defLine: dl, found: ok}
+	return defEntry{defAbs: s.rootSpelling(da), defLine: dl, found: ok, cacheable: true}
 }
 
 // implLoc is one resolved implementation target — a declaration's file and

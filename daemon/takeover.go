@@ -102,6 +102,17 @@ func sideSocket(main string, pid int) string {
 	return filepath.Join(filepath.Dir(main), name)
 }
 
+// blueGreen's pre-start helpers, as variables so a test can
+// neutralise them: both create the daemon home as a side effect
+// (SaveCache via the cache directory, keepPrevExe via exe.prev),
+// which would mask whether blueGreen's own MkdirAll before the log
+// open is what recreates a missing home. The production values are
+// the real helpers; only blueGreen goes through these variables.
+var (
+	saveCacheBeforeUpgrade   = func(r *Registry) { r.SaveCache() }
+	keepPrevExeBeforeUpgrade = keepPrevExe
+)
+
 // blueGreen is the upgrader's move on the serving daemon: start req.Exe
 // as green, wait for it to warm, hand over. It returns nil once green
 // serves the main socket; blue then drains and exits.
@@ -129,9 +140,9 @@ func (h *host) blueGreen(req UpgradeRequest) (err error) {
 	}()
 
 	// Green loads the cache at its start: give it every parse made so far.
-	h.reg.SaveCache()
+	saveCacheBeforeUpgrade(h.reg)
 	// The build serving now is the last known good: keep it to go back to.
-	if err := keepPrevExe(); err != nil {
+	if err := keepPrevExeBeforeUpgrade(); err != nil {
 		log.Printf("daemon: keep %s: %v (continuing)", PrevExePath(), err)
 	}
 	roots := h.reg.RecentRoots(h.warmRecent)

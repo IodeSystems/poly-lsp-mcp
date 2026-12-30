@@ -63,6 +63,14 @@ func badBuild(t *testing.T, build string) string {
 // in-process daemon (its socket lives under XDG_RUNTIME_DIR), then
 // upgrade to a build that exits, and the log and failure record must
 // come back under the recreated home, not fail on a missing directory.
+//
+// SaveCache and keepPrevExe both create the home as a side effect, so
+// they are neutralised for this case: with them live, removing
+// blueGreen's own MkdirAll would still leave daemon.log and
+// upgrade-failures.json written (by those helpers and by
+// saveUpgradeFailures), and this test would pass without the code it
+// exists to guard. Neutralised, the daemon.log assertion below fails
+// when blueGreen's MkdirAll is removed, and passes with it.
 func TestBlueGreenCreatesMissingDaemonHome(t *testing.T) {
 	root, resolved := goWorkspace(t)
 	socket := serveInProcess(t, resolved)
@@ -74,6 +82,11 @@ func TestBlueGreenCreatesMissingDaemonHome(t *testing.T) {
 	h := startProxy(t, c, root, OpenOptions{})
 	h.reply(h.request("initialize", map[string]any{}), 5*time.Second)
 	h.logged(indexLogger, 30*time.Second, nil)
+
+	origSave, origKeep := saveCacheBeforeUpgrade, keepPrevExeBeforeUpgrade
+	saveCacheBeforeUpgrade = func(*Registry) {}
+	keepPrevExeBeforeUpgrade = func() error { return nil }
+	defer func() { saveCacheBeforeUpgrade, keepPrevExeBeforeUpgrade = origSave, origKeep }()
 
 	if err := os.RemoveAll(home); err != nil {
 		t.Fatal(err)

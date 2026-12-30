@@ -452,6 +452,9 @@ type resolvedNode struct {
 // to resolve the sym returns a guided error naming the nearest symbols;
 // the caller must NOT write.
 func (s *Server) resolveNodeAddr(node string) (*resolvedNode, error) {
+	if file, side, _, ok := parseSideAddr(node); ok {
+		return nil, s.sideAddrRefusal(node, file, side)
+	}
 	file := node
 	symPath := ""
 	if h := strings.IndexByte(node, '#'); h >= 0 {

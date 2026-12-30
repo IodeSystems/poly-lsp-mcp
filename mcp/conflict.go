@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/iodesystems/poly-lsp-mcp/internal/git"
 	"os"
@@ -642,6 +643,202 @@ func sideContent(content []byte, side string) []byte {
 		out += "\n"
 	}
 	return []byte(out)
+}
+
+// ------------------------------------------------- side-tagged addressing
+
+// parseSideAddr splits "<file>::mine|theirs|base#<sym>" or
+// "<file>::<side>@<start>[-<end>]" into its parts. ok is false for any
+// other address, including a bare "::mine" selector (no #/@ tail).
+func parseSideAddr(node string) (file, side, rest string, ok bool) {
+	for i := 0; i+1 < len(node); i++ {
+		if node[i] != ':' || node[i+1] != ':' {
+			continue
+		}
+		tail := node[i+2:]
+		for _, s := range []string{"mine", "theirs", "base"} {
+			if strings.HasPrefix(tail, s) && len(tail) > len(s) && (tail[len(s)] == '#' || tail[len(s)] == '@') {
+				return node[:i], s, tail[len(s):], true
+			}
+		}
+	}
+	return "", "", "", false
+}
+
+// resolveSideAddr resolves a side-tagged address against the side's
+// whole-file reconstruction. "#<sym>" addresses by symbol path (first
+// declaration inside a conflict region wins, mirroring the side tree);
+// "@<start>-<end>" addresses by DISK span, mapped back to recon.
+func (s *Server) resolveSideAddr(file, side, rest string) (*modernNode, error) {
+	if strings.HasPrefix(rest, "#") {
+		return s.resolveSideSymbolAddr(file, side, rest[1:])
+	}
+	if strings.HasPrefix(rest, "@") {
+		parts := strings.Split(strings.TrimPrefix(rest, "@"), "-")
+		if len(parts) == 1 {
+			parts = append(parts, parts[0])
+		}
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("bad side range %q: want ::%s@<start>-<end>", rest, side)
+		}
+		return s.resolveSideRangeAddr(file, side, parts[0], parts[1])
+	}
+	return nil, fmt.Errorf("side address %s::%s%s needs #<symbol> or @<start>-<end>", file, side, rest)
+}
+
+func (s *Server) resolveSideSymbolAddr(file, side, symPath string) (*modernNode, error) {
+	if symPath == "" {
+		return nil, fmt.Errorf("%s::%s# needs a symbol name", file, side)
+	}
+	abs, err := s.resolveFileArg(file)
+	if err != nil {
+		return nil, err
+	}
+	content, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", file, err)
+	}
+	regions := parseConflicts(content)
+	if len(regions) == 0 {
+		return nil, fmt.Errorf("%s has no merge conflict, so %s::%s#%s names no side", file, file, side, symPath)
+	}
+	layouts, ok := reconLayout(regions, side)
+	if !ok {
+		return nil, fmt.Errorf("cannot map %s::%s#%s: malformed conflict regions", file, side, symPath)
+	}
+	rebuilt := sideContent(content, side)
+	lang := s.languageForFile(abs)
+	if lang == "" || !symbols.ParsesCleanly(lang, rebuilt) {
+		return nil, fmt.Errorf("%s::%s#%s cannot be resolved: the %s reconstruction does not parse cleanly, so its symbols are not trusted", file, side, symPath, side)
+	}
+	syms, err := symbols.FileSymbols(lang, rebuilt)
+	if err != nil {
+		return nil, fmt.Errorf("no symbol tree for the %s reconstruction of %s: %w", side, file, err)
+	}
+	for _, sym := range syms {
+		if !classicSymMatch(symPath, sym.Sym) {
+			continue
+		}
+		inside := false
+		for _, l := range layouts {
+			if sym.DeclStartLine >= l.recon[0] && sym.DeclStartLine <= l.recon[1] {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			continue // common code outside the conflicts is in neither side
+		}
+		disk := [2]int{sym.DeclStartLine, sym.DeclEndLine}
+		if d, ok := reconSpanToDisk(regions, side, sym.DeclStartLine, sym.DeclEndLine); ok {
+			disk = d
+		}
+		return &modernNode{
+			class: sym.Class, file: file, sym: sym.Sym,
+			addr: fmt.Sprintf("%s::%s#%s", file, side, sym.Sym), exists: true,
+			sideTag: side, diskAt: disk,
+			decl: rangeArgs{File: file, StartLine: sym.DeclStartLine, StartCol: sym.DeclStartCol, EndLine: sym.DeclEndLine, EndCol: sym.DeclEndCol},
+			name: rangeArgs{File: file, StartLine: sym.NameStartLine, StartCol: sym.NameStartCol, EndLine: sym.NameEndLine, EndCol: sym.NameEndCol},
+		}, nil
+	}
+	return nil, fmt.Errorf("no symbol %q in the %s side of %s", symPath, side, file)
+}
+
+func (s *Server) resolveSideRangeAddr(file, side, startStr, endStr string) (*modernNode, error) {
+	abs, err := s.resolveFileArg(file)
+	if err != nil {
+		return nil, err
+	}
+	content, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", file, err)
+	}
+	regions := parseConflicts(content)
+	if len(regions) == 0 {
+		return nil, fmt.Errorf("%s has no merge conflict, so %s::%s@%s-%s names no side", file, file, side, startStr, endStr)
+	}
+	var start, end int
+	if _, err := fmt.Sscanf(startStr, "%d", &start); err != nil {
+		return nil, fmt.Errorf("bad side range %s::%s@%s-%s", file, side, startStr, endStr)
+	}
+	if _, err := fmt.Sscanf(endStr, "%d", &end); err != nil {
+		return nil, fmt.Errorf("bad side range %s::%s@%s-%s", file, side, startStr, endStr)
+	}
+	rs, ok1 := diskLineToRecon(regions, side, start)
+	re, ok2 := diskLineToRecon(regions, side, end)
+	if !ok1 || !ok2 {
+		return nil, fmt.Errorf("%s::%s@%d-%d does not lie on the %s side of %s (a marker or another side's line)", file, side, start, end, side, file)
+	}
+	addr := fmt.Sprintf("%s::%s@%d", file, side, start)
+	if endStr != startStr {
+		addr = fmt.Sprintf("%s::%s@%d-%d", file, side, start, end)
+	}
+	// EndCol from the reconstruction's last line of the span.
+	rebuilt := sideContent(content, side)
+	lines := splitNodeReadLines(rebuilt)
+	endCol := 1
+	if re >= 1 && re <= len(lines) {
+		endCol = len(lines[re-1]) + 1
+	}
+	return &modernNode{
+		class: "ref", file: file, addr: addr, exists: true,
+		sideTag: side, diskAt: [2]int{start, end},
+		decl: rangeArgs{File: file, StartLine: rs, StartCol: 1, EndLine: re, EndCol: endCol},
+		name: rangeArgs{File: file, StartLine: rs, StartCol: 1, EndLine: re, EndCol: endCol},
+	}, nil
+}
+
+// readSideNode serves a side-tagged node_read: text from the
+// reconstruction (rn.decl is in recon coordinates), "@" the disk span.
+func (s *Server) readSideNode(rn *modernNode) ([]Content, bool, error) {
+	abs, err := s.resolveFileArg(rn.file)
+	if err != nil {
+		return nil, true, err
+	}
+	if cancel, note := s.fileAccessGuard("read", rn.file); cancel {
+		return HookBlockedResult(note), false, nil
+	}
+	content, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, true, fmt.Errorf("read %s: %w", rn.file, err)
+	}
+	text, err := readRangeText(sideContent(content, rn.sideTag), rn.decl)
+	if err != nil {
+		return nil, true, err
+	}
+	if len(text) > maxNodeReadBytes {
+		return nil, true, fmt.Errorf("declaration too large to return whole (%d bytes, limit %d)", len(text), maxNodeReadBytes)
+	}
+	at := rn.diskAt
+	if at == [2]int{} {
+		at = [2]int{rn.decl.StartLine, rn.decl.EndLine}
+	}
+	return jsonContent(map[string]any{
+		"node": rn.addr, "file": rn.file, "type": rn.class,
+		"@": []int{at[0], at[1]}, "text": text,
+		"note": fmt.Sprintf("text is from the %s reconstruction of %s; @ is its on-disk span, which still holds the conflict markers", rn.sideTag, rn.file),
+	}), false, nil
+}
+
+// sideAddrRefusal is the legacy-surface refusal: a side tag names
+// reconstructed coordinates, never disk bytes.
+func (s *Server) sideAddrRefusal(node, file, side string) error {
+	msg := fmt.Sprintf("%s is a %s-side address: its coordinates are in the %s reconstruction, not in the file on disk, so it cannot be resolved against disk bytes. Read it with node_read; to edit, resolve the conflict first", node, side, side)
+	if abs, err := s.resolveFileArg(file); err == nil {
+		if content, err := os.ReadFile(abs); err == nil {
+			if regions := parseConflicts(content); len(regions) > 0 {
+				msg += fmt.Sprintf(" (conflicts at %s) with node_edit(node:%q, accept:\"mine\"|\"theirs\")", conflictSpans(regions), conflictAddr(file, regions[0]))
+			}
+		}
+	}
+	return errors.New(msg)
+}
+
+// sideTaggedEditErr refuses every node_edit op on a side-tagged address,
+// before any write: editing recon coordinates onto disk bytes is the
+// silent-wrong-address failure this address form exists to prevent.
+func (s *Server) sideTaggedEditErr(rn *modernNode) error {
+	return s.sideAddrRefusal(rn.addr, rn.file, rn.sideTag)
 }
 
 // ------------------------------------------------- recon <-> disk span map

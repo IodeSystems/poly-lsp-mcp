@@ -595,6 +595,13 @@ type modernNode struct {
 
 	decl rangeArgs // whole declaration — node_read / newText / delete
 	name rangeArgs // identifier — rename / signature refactors
+
+	// Side-tagged addresses (file::mine|theirs|base#sym): decl/name are
+	// in RECONSTRUCTION coordinates (the side's whole-file rebuild), and
+	// diskAt is the mapped on-disk span. node_read serves text from the
+	// reconstruction with "@" = diskAt; node_edit refuses these outright.
+	sideTag string
+	diskAt  [2]int
 }
 
 // wholeFile reports whether this address targets the ENTIRE file.
@@ -728,6 +735,14 @@ func (s *Server) resolveModernNode(sess sessionID, node string) (*modernNode, er
 		return nil, errors.New("node is required")
 	}
 
+	// "<file>::mine|theirs|base#<sym>" / "<file>::<side>@<start>-<end>" —
+	// a side-tagged address minted by a ::mine/::theirs/::base query.
+	// It must never fall through to the classic fast path, which would
+	// resolve the bare symbol against the marker-laden disk bytes.
+	if file, side, rest, ok := parseSideAddr(node); ok {
+		return s.resolveSideAddr(file, side, rest)
+	}
+
 	// "<file>@<line>" — a ref node's SITE address (node_query's ref
 	// rows). Resolves to that whole line, so reading it shows the site
 	// and oldText/newText edits the call site.
@@ -795,6 +810,11 @@ func (s *Server) resolveModernNode(sess sessionID, node string) (*modernNode, er
 			return nil, fmt.Errorf("%q is a generated node with no editable span", node)
 		case "external":
 			return nil, fmt.Errorf("%q resolves to an EXTERNAL stub (%s) — read-only, outside the workspace", node, m.addr())
+		}
+		if m.sideTag != "" {
+			// A side symbol: re-resolve by (file, side, sym) against the
+			// reconstruction, never against disk bytes.
+			return s.resolveSideSymbolAddr(m.file, m.sideTag, m.sym)
 		}
 		// Carry the class through: the selector may have picked this node BY
 		// class, and (file, sym) alone cannot reproduce that choice.
@@ -1041,6 +1061,9 @@ func handleModernNodeRead(s *Server, sess sessionID, args json.RawMessage) ([]Co
 	}
 	if !rn.exists {
 		return nil, true, fmt.Errorf("no such file: %s", rn.file)
+	}
+	if rn.sideTag != "" {
+		return s.readSideNode(rn)
 	}
 	var abs string
 	var content []byte
@@ -1423,6 +1446,9 @@ func handleModernNodeEdit(s *Server, sess sessionID, args json.RawMessage) ([]Co
 	rn, err := s.resolveModernNode(sess, p.Node)
 	if err != nil {
 		return nil, true, err
+	}
+	if rn.sideTag != "" {
+		return nil, true, s.sideTaggedEditErr(rn)
 	}
 	if rn.isDir {
 		return nil, true, errors.New("node_edit doesn't recurse into directories")

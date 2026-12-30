@@ -124,6 +124,15 @@ type treeNode struct {
 	// exactly when a caller is most confused.
 	conflictLabel string
 
+	// Side-symbol provenance: set only on symbols minted under a
+	// ::mine/::theirs/::base node from that side's whole-file
+	// reconstruction. sideTag is "mine"|"theirs"|"base"; reconAt is
+	// the span in reconstructed coordinates, while at is the mapped
+	// on-disk span (reconSpanToDisk) — the two differ inside conflict
+	// regions, where the disk file still holds the markers.
+	sideTag string
+	reconAt [2]int
+
 	// The node's generated ref children, materialized lazily and kept OUT
 	// of children so containment walks and `*` never see them.
 	//
@@ -169,6 +178,16 @@ func (n *treeNode) addr() string {
 	case "external":
 		return n.full // module@version#sym — the external identity, not a workspace path
 	}
+	if n.sideTag != "" {
+		// A side symbol: the ::side tag is what keeps it from
+		// resolving against the marker-laden disk bytes the way a
+		// bare file#sym would. With a symbol path it addresses by
+		// name; without one, by its (disk-mapped) range.
+		if n.sym != "" {
+			return fmt.Sprintf("%s::%s#%s", n.file, n.sideTag, n.sym)
+		}
+		return fmt.Sprintf("%s::%s@%d-%d", n.file, n.sideTag, n.at[0], n.at[1])
+	}
 	if n.sym == "" {
 		return n.file
 	}
@@ -204,6 +223,9 @@ func (n *treeNode) nodeIDs() []string {
 		return []string{n.leaf, n.full}
 	}
 	ids := []string{n.leaf, n.full, n.file + "#" + n.sym}
+	if n.sideTag != "" {
+		ids = append(ids, fmt.Sprintf("%s::%s#%s", n.file, n.sideTag, n.sym))
+	}
 	// Also answer to file#leaf for a NESTED symbol, so the natural
 	// `#'app.go#Start'` matches the method `app.go#Server.Start` — a model
 	// rarely knows the receiver type, and the emitted address still carries
@@ -617,6 +639,10 @@ func (e *engine) kids(n *treeNode) []*treeNode {
 	if n.class == "file" && !n.loaded {
 		n.loaded = true
 		e.loadFileSymbols(n)
+	}
+	if (n.class == "mine" || n.class == "theirs" || n.class == "base") && !n.loaded {
+		n.loaded = true
+		e.loadSideSymbols(n)
 	}
 	return n.children
 }

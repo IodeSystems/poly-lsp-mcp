@@ -378,6 +378,17 @@ whole-file; side declarations are names + classes, never addresses, because
 a reconstructed span does not address the bytes on disk. A conflict that
 appears while running is announced (`logging` + `notifications/message`).
 
+A descendant selector under a side node (`#'f.go'::mine func`) walks
+symbol children hung off that side node, minted lazily from the same
+whole-file reconstruction (gated on `ParsesCleanly`, so an unparseable
+side yields none) and restricted to declarations starting inside that
+region's side. Each child keeps both spans — reconstructed (`reconAt`)
+and the disk span `reconSpanToDisk` maps it to — and addresses as
+`f.go::mine#Name` (range form `f.go::mine@start-end` without a symbol
+path). The `::side` tag is what keeps such an address from resolving
+against the marker-laden disk bytes a bare `f.go#Name` would. Side rows
+carry the same `node`/`type`/`@` keys as merged-file rows.
+
 ## Daemon
 
 `mcp` proxies to one per-user daemon over a unix socket (the default since

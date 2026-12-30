@@ -394,6 +394,120 @@ func (e *engine) conflictSideNode(region *treeNode, side string, s conflictSide)
 	}
 }
 
+// loadSideSymbols hangs the symbols a side declares in its own
+// conflict region off the side node, parsed from the side's
+// whole-file reconstruction. A fragment alone often does not parse;
+// the whole file with this side winning every conflict is exactly
+// what git would write, and ParsesCleanly gates trust in it: an
+// unparseable reconstruction yields no children, mirroring
+// sideSymbols. Only symbols whose declaration starts inside THIS
+// region's side (in reconstruction coordinates) are minted —
+// common code outside the markers is in neither side, and a symbol
+// starting in one region must not be re-minted under another.
+// Nesting and outline-skip classes mirror loadFileSymbols; dedup is
+// by (side, symbol path), first occurrence wins. Each child carries
+// reconAt (reconstruction span) and at (its reconSpanToDisk span),
+// so addr() can render the side-tagged address and a later read can
+// tell the two coordinate systems apart.
+func (e *engine) loadSideSymbols(n *treeNode) {
+	side := n.class
+	if side != "mine" && side != "theirs" && side != "base" {
+		return
+	}
+	if n.parent == nil || n.parent.conflict == nil || n.abs == "" {
+		return
+	}
+	region := n.parent.conflict
+	read := e.readFile
+	if read == nil {
+		read = os.ReadFile
+	}
+	content, err := read(n.abs)
+	if err != nil {
+		return
+	}
+	regions := parseConflicts(content)
+	layouts, ok := reconLayout(regions, side)
+	if !ok {
+		return
+	}
+	var layout *reconRegionLayout
+	for i := range layouts {
+		if layouts[i].disk == region.at {
+			layout = &layouts[i]
+			break
+		}
+	}
+	if layout == nil || layout.recon[0] > layout.recon[1] {
+		return // region not found, or this side is empty
+	}
+	lang := e.s.languageForFile(n.abs)
+	if lang == "" {
+		return
+	}
+	rebuilt := sideContent(content, side)
+	if !symbols.ParsesCleanly(lang, rebuilt) {
+		return
+	}
+	syms, ok := e.s.symCache.Get(lang, rebuilt)
+	if !ok {
+		var err error
+		syms, err = symbols.FileSymbols(lang, rebuilt)
+		if err != nil {
+			return
+		}
+		e.s.symCache.Put(lang, rebuilt, syms)
+	}
+	if len(syms) == 0 {
+		return
+	}
+	bySym := make(map[string]*treeNode, len(syms))
+	seen := make(map[string]bool, len(syms))
+	for i, sym := range syms {
+		if outlineSkipClasses[sym.Class] {
+			continue
+		}
+		if sym.DeclStartLine < layout.recon[0] || sym.DeclStartLine > layout.recon[1] {
+			continue
+		}
+		if seen[sym.Sym] {
+			continue
+		}
+		seen[sym.Sym] = true
+		at := [2]int{sym.DeclStartLine, sym.DeclEndLine}
+		if disk, ok := reconSpanToDisk(regions, side, sym.DeclStartLine, sym.DeclEndLine); ok {
+			at = disk
+		}
+		parent := n
+		if j := strings.LastIndex(sym.Sym, "."); j >= 0 {
+			if p, ok := bySym[sym.Sym[:j]]; ok {
+				parent = p
+			}
+		}
+		child := &treeNode{
+			class:     sym.Class,
+			leaf:      lastSeg(sym.Sym),
+			full:      sym.Sym,
+			alias:     sym.Alias,
+			commentAt: [2]int{sym.CommentStartLine, sym.CommentEndLine},
+			bodyAt:    sym.BodyStartLine,
+			nameAt:    [2]int{sym.NameStartLine, sym.NameStartCol},
+			file:      n.file,
+			sym:       sym.Sym,
+			at:        at,
+			reconAt:   [2]int{sym.DeclStartLine, sym.DeclEndLine},
+			sideTag:   side,
+			parent:    parent,
+			depth:     parent.depth + 1,
+			abs:       n.abs,
+			fileOrd:   n.fileOrd,
+			symOrd:    i + 1,
+		}
+		bySym[sym.Sym] = child
+		parent.children = append(parent.children, child)
+	}
+}
+
 // sideOf maps a selector name onto the region's side. "mine" is git's "ours".
 func sideOf(r *conflictRegion, side string) *conflictSide {
 	switch side {
@@ -945,7 +1059,10 @@ func (s *Server) dropConflictChimeras(rows []*treeNode) ([]*treeNode, int, strin
 	var where string
 	for _, n := range rows {
 		if n.abs == "" || n.class == "conflict" || n.class == "mine" ||
-			n.class == "theirs" || n.class == "base" {
+			n.class == "theirs" || n.class == "base" || n.sideTag != "" {
+			// Side symbols live inside a region by construction;
+			// their disk span starts inside it, which the straddle
+			// test below would mistake for a chimera.
 			out = append(out, n)
 			continue
 		}

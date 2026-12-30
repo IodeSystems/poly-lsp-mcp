@@ -251,13 +251,26 @@ func (s *Server) resolveDefinitionUncached(abs string, line, col int) defEntry {
 	}
 	s.notifyChildOfOpen(child, uri, content)
 
-	ctx, cancel := context.WithTimeout(context.Background(), lspResolveTimeout)
-	defer cancel()
 	// LSP positions are 0-based; ours are 1-based.
-	raw, err := child.Call(ctx, "textDocument/definition", map[string]any{
+	params := map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"position":     map[string]any{"line": line - 1, "character": col - 1},
-	})
+	}
+	// One retry on a failed round-trip: under load a cold gopls can
+	// exceed lspResolveTimeout on the first definition (loading the
+	// target package) and answer promptly on the second, now that it
+	// is warm. A no-answer is cached by the caller, so giving up on
+	// the first timeout would poison every later query in this
+	// generation with a false-local, unsettled far end.
+	var raw json.RawMessage
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), lspResolveTimeout)
+		raw, err = child.Call(ctx, "textDocument/definition", params)
+		cancel()
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return defEntry{}
 	}

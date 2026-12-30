@@ -1,10 +1,12 @@
 package mcp
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iodesystems/poly-lsp-mcp/config"
 	"github.com/iodesystems/poly-lsp-mcp/multiplex"
@@ -62,10 +64,63 @@ func TestQueryResolveListsOnlyTheAskedFunctionsCallersLabelledLSP(t *testing.T) 
 
 	srv := New(reg, dir, nil, nil)
 	srv.SetQuiet(true)
-	if err := srv.InitResolve(multiplex.NewManager(reg)); err != nil {
+	mgr := multiplex.NewManager(reg)
+	if err := srv.InitResolve(mgr); err != nil {
 		t.Fatal(err)
 	}
 	defer srv.Shutdown()
+
+	// Readiness-wait before the first resolved QueryText. A cold gopls
+	// under full-package load can still be indexing when InitResolve
+	// returns; QueryText's per-round-trip cap is only 2s, so an early
+	// query would time out, fall back to lexical, and cache that
+	// no-answer in defCache — retrying QueryText on this Server would
+	// never re-ask gopls. Poll a direct textDocument/definition probe
+	// through the retained Manager instead: it bypasses defCache, and
+	// unlike manager.Languages() (which counts stopped/lazy slots) it
+	// only passes when gopls actually resolves the call site.
+	{
+		probeURI := pathToURI(filepath.Join(dir, "main.go"))
+		want := filepath.Join(dir, "store", "store.go")
+		deadline := time.Now().Add(90 * time.Second)
+		var last string
+		for {
+			child := mgr.RouteByURI(probeURI)
+			if child != nil {
+				if content, err := os.ReadFile(filepath.Join(dir, "main.go")); err == nil {
+					srv.notifyChildOfOpen(child, probeURI, content)
+				}
+				// main.go:6 is `return store.Save("x")`; character 14
+				// (0-based) is the S of Save.
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				raw, err := child.Call(ctx, "textDocument/definition", map[string]any{
+					"textDocument": map[string]any{"uri": probeURI},
+					"position":     map[string]any{"line": 5, "character": 14},
+				})
+				cancel()
+				switch {
+				case err != nil:
+					last = err.Error()
+				default:
+					if da, _, ok := firstDefinition(raw); ok {
+						if da == want {
+							goto ready
+						}
+						last = "resolved to " + da
+					} else {
+						last = "no definition in reply: " + string(raw)
+					}
+				}
+			} else {
+				last = "no child routed for main.go"
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("gopls did not resolve store.Save before asserting (last probe: %s)", last)
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	ready:
+	}
 
 	out := run(srv, callers)
 	if !strings.Contains(out, "func Run") {

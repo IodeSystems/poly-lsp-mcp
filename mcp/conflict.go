@@ -506,6 +506,174 @@ func sideContent(content []byte, side string) []byte {
 	return []byte(out)
 }
 
+// ------------------------------------------------- recon <-> disk span map
+//
+// sideContent replaces each region's disk span [at[0], at[1]] with the
+// chosen side's lines. Lines outside regions are identical in both files,
+// so the recon<->disk map is piecewise: outside a region it is a shift by
+// the cumulative (sideLen - diskLen) of all preceding regions; inside a
+// region a recon line maps to the same side line on disk. Markers and the
+// other sides have no recon counterpart, and an empty side has no recon
+// lines inside its region at all.
+//
+// Regions must be ordered by disk position, as parseConflicts returns
+// them (non-overlapping). All lines are 1-based and inclusive, matching
+// conflictRegion.at / conflictSide.at. Callers must pass the same side
+// name sideContent accepts: "mine", "theirs" or "base" (a "base" with no
+// diff3 ancestor is an empty side, as in sideContent).
+
+// reconRegionLayout is one region's coordinates in both files.
+type reconRegionLayout struct {
+	region    conflictRegion
+	disk      [2]int // region.at, 1-based inclusive
+	recon     [2]int // side's lines in the reconstruction; recon[0] > recon[1] when empty
+	side      conflictSide
+	diskDelta int // len(side.lines) - disk length, added after this region
+}
+
+// sideForLayout returns the side a reconstruction of `side` keeps for r.
+// A missing diff3 base is the empty side, mirroring sideContent.
+func sideForLayout(r *conflictRegion, side string) (conflictSide, bool) {
+	switch side {
+	case "mine":
+		return r.ours, true
+	case "theirs":
+		return r.theirs, true
+	case "base":
+		if r.base == nil {
+			return conflictSide{}, true
+		}
+		return *r.base, true
+	}
+	return conflictSide{}, false
+}
+
+// reconLayout lays regions out in recon coordinates, in disk order.
+func reconLayout(regions []conflictRegion, side string) ([]reconRegionLayout, bool) {
+	layouts := make([]reconRegionLayout, 0, len(regions))
+	delta := 0 // reconLine - diskLine for lines before the next region
+	for i := range regions {
+		s, ok := sideForLayout(&regions[i], side)
+		if !ok {
+			return nil, false
+		}
+		diskLen := regions[i].at[1] - regions[i].at[0] + 1
+		if diskLen < 1 {
+			return nil, false // malformed region: no marker span to replace
+		}
+		r0 := regions[i].at[0] + delta
+		recon := [2]int{r0, r0 + len(s.lines) - 1} // empty side: r0-1 < r0
+		layouts = append(layouts, reconRegionLayout{
+			region: regions[i], disk: regions[i].at, recon: recon, side: s,
+			diskDelta: len(s.lines) - diskLen,
+		})
+		delta += len(s.lines) - diskLen
+	}
+	return layouts, true
+}
+
+// reconLineToDisk maps one 1-based recon line to its 1-based disk line.
+// ok is false for a non-positive line, an unknown side, or a malformed
+// region list. Every valid recon line maps: outside regions by the
+// cumulative delta, inside a region onto the chosen side's disk line.
+func reconLineToDisk(regions []conflictRegion, side string, reconLine int) (int, bool) {
+	if reconLine < 1 {
+		return 0, false
+	}
+	layouts, ok := reconLayout(regions, side)
+	if !ok {
+		return 0, false
+	}
+	delta := 0
+	for _, l := range layouts {
+		if reconLine >= l.recon[0] && reconLine <= l.recon[1] {
+			return l.side.at[0] + (reconLine - l.recon[0]), true
+		}
+		if reconLine < l.recon[0] {
+			// Before this region (recon[0] is where its side starts);
+			// all preceding regions' deltas apply.
+			return reconLine - delta, true
+		}
+		delta += l.diskDelta
+	}
+	return reconLine - delta, true
+}
+
+// diskLineToRecon is the inverse of reconLineToDisk: one 1-based disk
+// line to its 1-based recon line. ok is false for a non-positive line,
+// an unknown side, a malformed region list, or a disk line with no recon
+// counterpart — a marker, or a line belonging to another side.
+func diskLineToRecon(regions []conflictRegion, side string, diskLine int) (int, bool) {
+	if diskLine < 1 {
+		return 0, false
+	}
+	layouts, ok := reconLayout(regions, side)
+	if !ok {
+		return 0, false
+	}
+	delta := 0
+	for _, l := range layouts {
+		if diskLine >= l.disk[0] && diskLine <= l.disk[1] {
+			if len(l.side.lines) == 0 || diskLine < l.side.at[0] || diskLine > l.side.at[1] {
+				return 0, false
+			}
+			return l.recon[0] + (diskLine - l.side.at[0]), true
+		}
+		if diskLine < l.disk[0] {
+			return diskLine + delta, true
+		}
+		delta += l.diskDelta
+	}
+	return diskLine + delta, true
+}
+
+// reconSpanToDisk maps a 1-based inclusive recon span to a 1-based
+// inclusive disk span.
+//
+// A span wholly inside one region maps onto that side's disk lines (the
+// whole side.at when it covers the whole side). A span touching more
+// than one region returns the outer disk range covering all of them —
+// the mapped endpoints expanded to the first touched region's opening
+// marker and the last touched region's closing marker — because no
+// single side span exists for it.
+// A span touching one region but extending past it, or no region at
+// all, maps its endpoints through reconLineToDisk, which already
+// includes that region's disk span between the mapped endpoints. ok is
+// false for an inverted span, a non-positive start, or an unmappable
+// endpoint.
+func reconSpanToDisk(regions []conflictRegion, side string, start, end int) ([2]int, bool) {
+	if start < 1 || end < start {
+		return [2]int{}, false
+	}
+	layouts, ok := reconLayout(regions, side)
+	if !ok {
+		return [2]int{}, false
+	}
+	var touched []reconRegionLayout
+	for _, l := range layouts {
+		if start <= l.recon[1] && end >= l.recon[0] && l.recon[0] <= l.recon[1] {
+			touched = append(touched, l)
+		}
+	}
+	d0, ok1 := reconLineToDisk(regions, side, start)
+	d1, ok2 := reconLineToDisk(regions, side, end)
+	if !ok1 || !ok2 {
+		return [2]int{}, false
+	}
+	if len(touched) > 1 {
+		// Outer range: the mapped endpoints plus every touched region's
+		// full disk span, so a symbol extending past a region keeps its
+		// ends while the markers between regions are covered too.
+		if touched[0].disk[0] < d0 {
+			d0 = touched[0].disk[0]
+		}
+		if touched[len(touched)-1].disk[1] > d1 {
+			d1 = touched[len(touched)-1].disk[1]
+		}
+	}
+	return [2]int{d0, d1}, true
+}
+
 // sideParse is one reconstructed version and whether it can be trusted as a
 // parse tree.
 type sideParse struct {

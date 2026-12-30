@@ -587,9 +587,6 @@ func describeNode(n *treeNode, showConf bool) string {
 		if n.refKind != "" {
 			t += "." + n.refKind
 		}
-		if n.refDataFlow != "" {
-			t += "." + n.refDataFlow
-		}
 		arrow := "←"
 		if n.refDir == "out" {
 			arrow = "→"

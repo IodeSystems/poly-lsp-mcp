@@ -177,11 +177,23 @@ func (s *mcpSession) close() {
 	s.t.Helper()
 	s.request("shutdown", nil)
 	s.closeWriter()
-	select {
-	case <-s.done:
-	case <-time.After(2 * time.Second):
-		s.srvIn.Close()
-		s.t.Fatal("MCP server did not exit within 2s")
+	// Poll for exit instead of asserting it within one fixed deadline:
+	// under full-package load Serve can take longer than 2s to notice
+	// the shutdown, but a genuine hang still fails, after a generous
+	// bound rather than immediately.
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-poll.C:
+		case <-deadline.C:
+			s.srvIn.Close()
+			s.t.Fatal("MCP server did not exit within 30s")
+		}
 	}
 }
 

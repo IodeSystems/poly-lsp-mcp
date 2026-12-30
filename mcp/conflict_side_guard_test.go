@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -18,6 +21,78 @@ func rawQuery(t *testing.T, s *mcpSession, sel string) string {
 		t.Fatalf("%s errored: %s", sel, r.Content[0].Text)
 	}
 	return r.Content[0].Text
+}
+
+// goldenDecl / goldenRow are the pre-F12 bare-row shape, hand-derived
+// from sideSrc and from queryRow/conflictSideNode (node, type, @, in,
+// text, ref on side rows; plus sides/mineParses/theirsParses/
+// mineDeclares/theirsDeclares on ::conflict rows, and no other keys).
+// They are NOT captured from the current tree: a field added, dropped,
+// reordered in the declares lists, or re-texted by the side-tree work
+// fails DeepEqual against these literals even though a before/after
+// snapshot taken on the same tree would agree with itself.
+type goldenDecl struct {
+	Sym   string `json:"sym"`
+	Class string `json:"class"`
+}
+
+type goldenRow struct {
+	Node           string            `json:"node"`
+	Type           string            `json:"type"`
+	At             []int             `json:"@"`
+	In             string            `json:"in"`
+	Text           string            `json:"text"`
+	Ref            string            `json:"ref"`
+	Sides          map[string]string `json:"sides"`
+	MineParses     bool              `json:"mineParses"`
+	TheirsParses   bool              `json:"theirsParses"`
+	MineDeclares   []goldenDecl      `json:"mineDeclares"`
+	TheirsDeclares []goldenDecl      `json:"theirsDeclares"`
+}
+
+func assertBareRows(t *testing.T, sel, raw string, want []goldenRow) {
+	t.Helper()
+	var payload struct {
+		Matches []json.RawMessage `json:"matches"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("%s: decode raw payload: %v", sel, err)
+	}
+	if len(payload.Matches) != len(want) {
+		t.Fatalf("%s: got %d bare rows, want %d:\n%s", sel, len(payload.Matches), len(want), raw)
+	}
+	conflictKeys := map[string]bool{"node": true, "type": true, "@": true, "in": true, "text": true,
+		"sides": true, "mineParses": true, "theirsParses": true, "mineDeclares": true, "theirsDeclares": true}
+	sideKeys := map[string]bool{"node": true, "type": true, "@": true, "in": true, "text": true, "ref": true}
+	for i, rawRow := range payload.Matches {
+		var got goldenRow
+		if err := json.Unmarshal(rawRow, &got); err != nil {
+			t.Fatalf("%s row %d: decode: %v", sel, i, err)
+		}
+		if !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("%s row %d:\n got %+v\nwant %+v", sel, i, got, want[i])
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(rawRow, &keys); err != nil {
+			t.Fatalf("%s row %d: decode keys: %v", sel, i, err)
+		}
+		wantKeys := sideKeys
+		if want[i].Type == "::conflict" {
+			wantKeys = conflictKeys
+		}
+		var gotKeys, wantKeyList []string
+		for k := range keys {
+			gotKeys = append(gotKeys, k)
+		}
+		for k := range wantKeys {
+			wantKeyList = append(wantKeyList, k)
+		}
+		sort.Strings(gotKeys)
+		sort.Strings(wantKeyList)
+		if !reflect.DeepEqual(gotKeys, wantKeyList) {
+			t.Errorf("%s row %d keys = %v, want exactly %v", sel, i, gotKeys, wantKeyList)
+		}
+	}
 }
 
 // Hanging side-symbol children off the side nodes must not change what a
@@ -61,23 +136,65 @@ func TestConflictOutputUnchangedWithSideChildren(t *testing.T) {
 		}
 	}
 
-	// Pin the bare surface itself, not just its stability: one region
-	// and one side node per conflict in sideSrc, with region text
-	// verbatim from disk, markers included.
-	if q := query(t, s, map[string]any{"selector": "#'side.go'::conflict", "limit": 10}); len(q.Matches) != 2 {
-		t.Fatalf("want one ::conflict row per region; got %v", nodes(q))
-	} else if !strings.Contains(q.Matches[0].Text, "<<<<<<< HEAD") ||
-		!strings.Contains(q.Matches[0].Text, "func MineOnly() {}") ||
-		!strings.Contains(q.Matches[0].Text, "func TheirsOnly() {}") ||
-		!strings.HasSuffix(q.Matches[0].Text, ">>>>>>> feature/x") {
-		t.Errorf("first region text should be its disk bytes verbatim; got %q", q.Matches[0].Text)
+	// Pin the bare surface itself, not just its stability: the
+	// before snapshots (taken before any descendant query minted a
+	// child) must equal the pre-F12 rows derived by hand from
+	// sideSrc — see assertBareRows. Both regions report the SAME
+	// whole-file mine/theirs declares lists: queryRow calls
+	// sideSymbols on the whole reconstruction, not per region.
+	mineDeclares := []goldenDecl{
+		{Sym: "MineOnly", Class: "func"},
+		{Sym: "SharedMine", Class: "func"},
+		{Sym: "Shared", Class: "type"},
+		{Sym: "Shared.Help", Class: "method"},
+		{Sym: "Common", Class: "func"},
+		{Sym: "MineSecond", Class: "func"},
 	}
-	if q := query(t, s, map[string]any{"selector": "#'side.go'::mine", "limit": 10}); len(q.Matches) != 2 {
-		t.Errorf("bare ::mine should return the 2 side nodes, not their children; got %v", nodes(q))
+	theirsDeclares := []goldenDecl{
+		{Sym: "TheirsOnly", Class: "func"},
+		{Sym: "SharedMine", Class: "func"},
+		{Sym: "Shared", Class: "type"},
+		{Sym: "Common", Class: "func"},
+		{Sym: "TheirsSecond", Class: "func"},
 	}
-	if q := query(t, s, map[string]any{"selector": "#'side.go'::theirs", "limit": 10}); len(q.Matches) != 2 {
-		t.Errorf("bare ::theirs should return the 2 side nodes, not their children; got %v", nodes(q))
-	}
+	assertBareRows(t, "#'side.go'::conflict", before["#'side.go'::conflict"], []goldenRow{
+		{
+			Node: "side.go@3-12", Type: "::conflict", At: []int{3, 12}, In: "side.go",
+			Text:       "<<<<<<< HEAD\nfunc MineOnly() {}\nfunc SharedMine() {}\ntype Shared int\nfunc (Shared) Help() {}\n=======\nfunc TheirsOnly() {}\nfunc SharedMine() {}\ntype Shared string\n>>>>>>> feature/x",
+			Sides:      map[string]string{"mine": "HEAD", "theirs": "feature/x"},
+			MineParses: true, TheirsParses: true,
+			MineDeclares: mineDeclares, TheirsDeclares: theirsDeclares,
+		},
+		{
+			Node: "side.go@16-20", Type: "::conflict", At: []int{16, 20}, In: "side.go",
+			Text:       "<<<<<<< HEAD\nfunc MineSecond() {}\n=======\nfunc TheirsSecond() {}\n>>>>>>> other",
+			Sides:      map[string]string{"mine": "HEAD", "theirs": "other"},
+			MineParses: true, TheirsParses: true,
+			MineDeclares: mineDeclares, TheirsDeclares: theirsDeclares,
+		},
+	})
+	assertBareRows(t, "#'side.go'::mine", before["#'side.go'::mine"], []goldenRow{
+		{
+			Node: "side.go@4-7", Type: "::mine", At: []int{4, 7}, In: "side.go@3-12",
+			Text: "func MineOnly() {}\nfunc SharedMine() {}\ntype Shared int\nfunc (Shared) Help() {}", Ref: "HEAD",
+		},
+		{
+			Node: "side.go@17-17", Type: "::mine", At: []int{17, 17}, In: "side.go@16-20",
+			Text: "func MineSecond() {}", Ref: "HEAD",
+		},
+	})
+	assertBareRows(t, "#'side.go'::theirs", before["#'side.go'::theirs"], []goldenRow{
+		{
+			Node: "side.go@9-11", Type: "::theirs", At: []int{9, 11}, In: "side.go@3-12",
+			Text: "func TheirsOnly() {}\nfunc SharedMine() {}\ntype Shared string", Ref: "feature/x",
+		},
+		{
+			Node: "side.go@19-19", Type: "::theirs", At: []int{19, 19}, In: "side.go@16-20",
+			Text: "func TheirsSecond() {}", Ref: "other",
+		},
+	})
+	// The golden asserts above cover the counts, text and key sets
+	// this test previously checked separately.
 }
 
 // A reconstruction that does not parse cleanly must mint no side
@@ -115,4 +232,78 @@ func TestUnparseableSideReconstructionYieldsNoChildren(t *testing.T) {
 	if len(q.Matches) != 1 || q.Matches[0].Node != "guard.go::theirs#Good" {
 		t.Errorf("parseable theirs reconstruction should mint Good; got %v", nodes(q))
 	}
+}
+
+// The diff3Src fixture in conflict_nodes_test.go (cv.go) is a single
+// diff3-style conflict: the ||||||| section gives the region a base
+// side, which sideSrc (plain two-way markers) never exercises.
+// Hand-derived rows below follow the same pre-F12 shape as sideSrc:
+// ::conflict gains a "base" entry in sides (and still no baseParses
+// key — queryRow reports only mine/theirs parses), while bare ::base
+// is an ordinary side row.
+func TestConflictBaseBareRowsUnchangedWithSideChildren(t *testing.T) {
+	s, _ := startConflicted(t)
+	defer s.close()
+
+	sels := []string{
+		"#'cv.go'::conflict",
+		"#'cv.go'::mine",
+		"#'cv.go'::theirs",
+		"#'cv.go'::base",
+	}
+	before := make(map[string]string, len(sels))
+	for _, sel := range sels {
+		before[sel] = rawQuery(t, s, sel)
+	}
+
+	// Precondition: the base side tree really mints a child (at its
+	// disk line 8, not its reconstruction line 5), so the bare-row
+	// stability below is not vacuous for ::base.
+	q := query(t, s, map[string]any{"selector": "#'cv.go'::base func", "limit": 10})
+	if len(q.Matches) != 1 || q.Matches[0].Node != "cv.go::base#Pick" ||
+		len(q.Matches[0].At) != 2 || q.Matches[0].At[0] != 8 || q.Matches[0].At[1] != 8 {
+		t.Fatalf("precondition: ::base func should mint Pick at [8 8]; got %v", nodes(q))
+	}
+	if q := query(t, s, map[string]any{"selector": "#'cv.go'::mine func", "limit": 10}); len(q.Matches) != 1 || q.Matches[0].Node != "cv.go::mine#Pick" {
+		t.Fatalf("precondition: ::mine func should mint Pick; got %v", nodes(q))
+	}
+
+	for _, sel := range sels {
+		after := rawQuery(t, s, sel)
+		if after != before[sel] {
+			t.Errorf("%s changed once side children were minted:\nbefore: %s\nafter:  %s", sel, before[sel], after)
+		}
+		if strings.Contains(after, "::mine#") || strings.Contains(after, "::theirs#") || strings.Contains(after, "::base#") {
+			t.Errorf("bare %s leaked a side-tagged child address: %s", sel, after)
+		}
+	}
+
+	assertBareRows(t, "#'cv.go'::conflict", before["#'cv.go'::conflict"], []goldenRow{
+		{
+			Node: "cv.go@5-11", Type: "::conflict", At: []int{5, 11}, In: "cv.go",
+			Text:       "<<<<<<< HEAD\nfunc Pick() string { return \"ours\" }\n||||||| merged common ancestors\nfunc Pick() string { return \"base\" }\n=======\nfunc Pick() string { return \"theirs\" }\n>>>>>>> feature/x",
+			Sides:      map[string]string{"mine": "HEAD", "theirs": "feature/x", "base": "merged common ancestors"},
+			MineParses: true, TheirsParses: true,
+			MineDeclares:   []goldenDecl{{Sym: "Keep", Class: "func"}, {Sym: "Pick", Class: "func"}, {Sym: "Also", Class: "func"}},
+			TheirsDeclares: []goldenDecl{{Sym: "Keep", Class: "func"}, {Sym: "Pick", Class: "func"}, {Sym: "Also", Class: "func"}},
+		},
+	})
+	assertBareRows(t, "#'cv.go'::mine", before["#'cv.go'::mine"], []goldenRow{
+		{
+			Node: "cv.go@6-6", Type: "::mine", At: []int{6, 6}, In: "cv.go@5-11",
+			Text: `func Pick() string { return "ours" }`, Ref: "HEAD",
+		},
+	})
+	assertBareRows(t, "#'cv.go'::theirs", before["#'cv.go'::theirs"], []goldenRow{
+		{
+			Node: "cv.go@10-10", Type: "::theirs", At: []int{10, 10}, In: "cv.go@5-11",
+			Text: `func Pick() string { return "theirs" }`, Ref: "feature/x",
+		},
+	})
+	assertBareRows(t, "#'cv.go'::base", before["#'cv.go'::base"], []goldenRow{
+		{
+			Node: "cv.go@8-8", Type: "::base", At: []int{8, 8}, In: "cv.go@5-11",
+			Text: `func Pick() string { return "base" }`, Ref: "merged common ancestors",
+		},
+	})
 }

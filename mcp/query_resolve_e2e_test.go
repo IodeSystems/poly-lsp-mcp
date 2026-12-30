@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,41 @@ import (
 	"github.com/iodesystems/poly-lsp-mcp/multiplex"
 )
 
+// ensureGoplsOnPath puts an installed gopls on PATH for this test when
+// the ambient PATH omits the usual install dir (e.g. a sandboxed test
+// runner whose PATH lacks ~/go/bin). requireGopls gates on LookPath, so
+// without this the live assertions below would skip even though gopls
+// is installed. It changes no assertion: with no gopls anywhere,
+// requireGopls still skips.
+func ensureGoplsOnPath(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("gopls"); err == nil {
+		return
+	}
+	var dirs []string
+	if home := os.Getenv("HOME"); home != "" {
+		dirs = append(dirs, filepath.Join(home, "go", "bin"))
+	}
+	if gobin := os.Getenv("GOBIN"); gobin != "" {
+		dirs = append(dirs, gobin)
+	}
+	if out, err := exec.Command("go", "env", "GOPATH").Output(); err == nil {
+		if gp := strings.TrimSpace(string(out)); gp != "" {
+			for _, entry := range filepath.SplitList(gp) {
+				if entry != "" {
+					dirs = append(dirs, filepath.Join(entry, "bin"))
+				}
+			}
+		}
+	}
+	for _, dir := range dirs {
+		if fi, err := os.Stat(filepath.Join(dir, "gopls")); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			return
+		}
+	}
+}
+
 // query --resolve against a REAL gopls, through the same bring-up runQuery
 // uses (InitResolve, QueryText, Shutdown).
 //
@@ -20,6 +56,7 @@ import (
 // keyed, store.Save's callers are BOTH Run and Flush; resolved, only Run,
 // and the edge says lsp.
 func TestQueryResolveListsOnlyTheAskedFunctionsCallersLabelledLSP(t *testing.T) {
+	ensureGoplsOnPath(t)
 	requireGopls(t)
 	dir := t.TempDir()
 	write := func(rel, body string) {

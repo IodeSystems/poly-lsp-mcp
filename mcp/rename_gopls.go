@@ -5,18 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"time"
 )
-
-// lspRenameTimeout bounds one textDocument/rename round-trip. It is
-// deliberately far longer than lspResolveTimeout (2s): a definition
-// lookup that times out degrades to a lexical answer, but a rename
-// has no safe fallback — the lexical path is exactly what the LSP
-// rename replaces — so a cold gopls still loading the workspace
-// under full-suite load must be given time to answer instead of
-// surfacing a spurious "context deadline exceeded" decline. Matches
-// the child Initialize budget in multiplex.
-const lspRenameTimeout = 30 * time.Second
 
 // goplsRenameEdits attempts a TYPE-SCOPED rename via the child language
 // server (gopls et al.) at the addressed identifier — the correct fix for
@@ -57,7 +46,7 @@ func (s *Server) goplsRenameEdits(a rangeArgs, newName string) (edits []resolved
 	// gopls answers about files it's been told of; didOpen is idempotent.
 	s.notifyChildOfOpen(child, uri, content)
 
-	ctx, cancel := context.WithTimeout(context.Background(), lspRenameTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), lspResolveTimeout)
 	defer cancel()
 	// LSP positions are 0-based; ours are 1-based. `character` is
 	// counted in UTF-16 code units, NOT bytes — sending a byte column

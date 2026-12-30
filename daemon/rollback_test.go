@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,9 +12,50 @@ import (
 // A build that fails to come up is tried again, and after
 // MaxUpgradeFailures refused — the old daemon serving all along — and the
 // serving binary is kept as exe.prev to go back to.
+func TestSaveUpgradeFailuresCreatesMissingDaemonHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "missing", "home")
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("precondition: daemon home %s exists (stat err=%v)", home, err)
+	}
+	t.Setenv(HomeEnv, home)
+	if got := ConfigHome(); got != home {
+		t.Fatalf("ConfigHome = %q, want %q", got, home)
+	}
+
+	saveUpgradeFailures(map[string]UpgradeFailure{
+		"bad/00000003": {Failures: 1, Error: "exited before it was warm", At: "2026-01-01T00:00:00Z"},
+	})
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("daemon home not created 0700: %v", err)
+	}
+	if _, err := os.Stat(UpgradeFailuresPath()); err != nil {
+		t.Fatalf("upgrade-failures.json not written under missing home: %v", err)
+	}
+	if f := LoadUpgradeFailures()["bad/00000003"]; f.Failures != 1 || !strings.Contains(f.Error, "exited") {
+		t.Fatalf("recorded failure: %+v", f)
+	}
+
+	if n := recordUpgradeFailure("bad/00000003", errors.New("exited before it was warm")); n != 2 {
+		t.Fatalf("recordUpgradeFailure = %d, want 2", n)
+	}
+	if upgradeRefused("bad/00000003") == "" {
+		t.Fatal("build not refused after two recorded failures in a created home")
+	}
+}
+
 func TestFailingBuildIsRefusedAfterTwoAttempts(t *testing.T) {
+	realHome := t.TempDir()
+	t.Setenv("HOME", realHome)
+	realPoly := filepath.Join(realHome, ".poly-lsp")
+	if err := os.MkdirAll(realPoly, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, resolved := goWorkspace(t)
 	socket := serveInProcess(t, resolved)
+	sandbox := os.Getenv(HomeEnv)
+	if sandbox == "" || sandbox == realPoly {
+		t.Fatalf("sandboxed daemon home = %q, real home is %q", sandbox, realPoly)
+	}
 	c := NewClient(socket)
 	h := startProxy(t, c, root, OpenOptions{})
 	h.reply(h.request("initialize", map[string]any{}), 5*time.Second)
@@ -50,6 +93,17 @@ func TestFailingBuildIsRefusedAfterTwoAttempts(t *testing.T) {
 	}
 	if f := LoadUpgradeFailures()[bad]; f.Failures != 2 || !strings.Contains(f.Error, "exited") {
 		t.Errorf("failure record: %+v", f)
+	}
+
+	// Upgrade writes stayed under the sandboxed POLY_LSP_HOME, not the
+	// real $HOME/.poly-lsp.
+	for _, name := range []string{"daemon.log", "upgrade-failures.json"} {
+		if _, err := os.Stat(filepath.Join(sandbox, name)); err != nil {
+			t.Errorf("%s not under sandboxed home %s: %v", name, sandbox, err)
+		}
+		if _, err := os.Stat(filepath.Join(realPoly, name)); !os.IsNotExist(err) {
+			t.Errorf("%s written to real home %s (stat err=%v)", name, realPoly, err)
+		}
 	}
 
 	// exe.prev is the serving binary.

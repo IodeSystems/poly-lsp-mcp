@@ -60,6 +60,13 @@ func saveUpgradeFailures(m map[string]UpgradeFailure) {
 		_ = os.Remove(path)
 		return
 	}
+	// The daemon home may not exist yet (first upgrade failure before
+	// anything else created it): create it before opening the record,
+	// or the write fails and the failure is never counted.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		log.Printf("daemon: mkdir %s: %v", filepath.Dir(path), err)
+		return
+	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return

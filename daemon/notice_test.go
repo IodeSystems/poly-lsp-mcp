@@ -58,6 +58,47 @@ func badBuild(t *testing.T, build string) string {
 	return p
 }
 
+// blueGreen must create a missing daemon home before opening
+// daemon.log for the new build: remove the home under a serving
+// in-process daemon (its socket lives under XDG_RUNTIME_DIR), then
+// upgrade to a build that exits, and the log and failure record must
+// come back under the recreated home, not fail on a missing directory.
+func TestBlueGreenCreatesMissingDaemonHome(t *testing.T) {
+	root, resolved := goWorkspace(t)
+	socket := serveInProcess(t, resolved)
+	home := os.Getenv(HomeEnv)
+	if home == "" {
+		t.Fatal("serveInProcess did not set a sandboxed daemon home")
+	}
+	c := NewClient(socket)
+	h := startProxy(t, c, root, OpenOptions{})
+	h.reply(h.request("initialize", map[string]any{}), 5*time.Second)
+	h.logged(indexLogger, 30*time.Second, nil)
+
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("precondition: daemon home %s still present (stat err=%v)", home, err)
+	}
+	a, err := c.RequestUpgrade(UpgradeRequest{Exe: badBuild(t, "bad/00000004"), Build: "bad/00000004", Why: "test"})
+	if err != nil || !a.Accepted {
+		t.Fatalf("upgrade request: %+v %v", a, err)
+	}
+	if failed := h.logged(daemonLogger, 30*time.Second, func(d map[string]any) bool { return d["state"] == "failed" }); failed["attempt"] == nil {
+		t.Fatalf("failed notice: %v", failed)
+	}
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+		t.Fatalf("daemon home not recreated by blueGreen: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "daemon.log")); err != nil {
+		t.Fatalf("daemon.log not written under recreated home: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "upgrade-failures.json")); err != nil {
+		t.Fatalf("upgrade-failures.json not written under recreated home: %v", err)
+	}
+}
+
 // An upgrade that fails says so in-band, to every client, with the way
 // back; the old daemon keeps serving.
 func TestUpgradeNoticesReachTheClient(t *testing.T) {

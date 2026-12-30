@@ -148,6 +148,12 @@ func (h *host) blueGreen(req UpgradeRequest) (err error) {
 	for _, r := range h.allow.Added() {
 		args = append(args, "--allowed="+r)
 	}
+	// Create the daemon home before opening the log: it may not exist
+	// yet, and cmd.Dir below needs it too. Do not rely on keepPrevExe
+	// or SaveCache having created it as a side effect.
+	if err := os.MkdirAll(ConfigHome(), 0o700); err != nil {
+		return err
+	}
 	logf, err := os.OpenFile(LogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err

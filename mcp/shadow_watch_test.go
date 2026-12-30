@@ -10,6 +10,25 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
+// waitForWatch polls cond until it holds or a generous deadline passes.
+// The debounced callback fires 200ms after the event, but under a
+// whole-repo test run a loaded scheduler can delay it well past the
+// 150ms margin settle() allowed, so asserting on a fixed sleep fails
+// correct evictions. Polling still fails — after the deadline — if
+// the callback never produces the state.
+func waitForWatch(what string, cond func() bool) bool {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if cond() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestWatchShadowCreateEvictsHiddenSibling drives the watcher event
 // for a stronger file created beside an already-indexed hidden one:
 // foo.ts beside foo.js must evict JsName from the index (and, by the
@@ -32,12 +51,10 @@ func TestWatchShadowCreateEvictsHiddenSibling(t *testing.T) {
 	var mu sync.Mutex
 	pending := map[string]*time.Timer{}
 	srv.handleWatchEvent(nil, fsnotify.Event{Name: ts, Op: fsnotify.Create}, pending, &mu)
-	settle(fileWatchDebounce)
-	if got := srv.getIndex().Lookup("JsName"); len(got) != 0 {
-		t.Errorf("JsName still indexed after foo.ts creation: %+v", got)
-	}
-	if len(srv.getIndex().Lookup("TsName")) == 0 {
-		t.Error("TsName not indexed after foo.ts creation")
+	if !waitForWatch("foo.ts creation to index TsName and evict JsName", func() bool {
+		return len(srv.getIndex().Lookup("TsName")) > 0 && len(srv.getIndex().Lookup("JsName")) == 0
+	}) {
+		t.Errorf("after foo.ts creation: TsName=%+v JsName=%+v", srv.getIndex().Lookup("TsName"), srv.getIndex().Lookup("JsName"))
 	}
 }
 
@@ -63,8 +80,9 @@ func TestWatchShadowDeleteRestoresHiddenSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.handleWatchEvent(nil, fsnotify.Event{Name: ts, Op: fsnotify.Create}, pending, &mu)
-	settle(fileWatchDebounce)
-	if len(srv.getIndex().Lookup("JsName")) != 0 {
+	if !waitForWatch("foo.ts creation to evict JsName", func() bool {
+		return len(srv.getIndex().Lookup("JsName")) == 0
+	}) {
 		t.Fatal("setup: JsName not evicted by foo.ts creation")
 	}
 
@@ -72,12 +90,10 @@ func TestWatchShadowDeleteRestoresHiddenSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.handleWatchEvent(nil, fsnotify.Event{Name: ts, Op: fsnotify.Remove}, pending, &mu)
-	settle(fileWatchDebounce)
-	if len(srv.getIndex().Lookup("JsName")) == 0 {
-		t.Error("JsName not restored after foo.ts deletion")
-	}
-	if got := srv.getIndex().Lookup("TsName"); len(got) != 0 {
-		t.Errorf("TsName still indexed after foo.ts deletion: %+v", got)
+	if !waitForWatch("foo.ts deletion to restore JsName and drop TsName", func() bool {
+		return len(srv.getIndex().Lookup("JsName")) > 0 && len(srv.getIndex().Lookup("TsName")) == 0
+	}) {
+		t.Errorf("after foo.ts deletion: JsName=%+v TsName=%+v", srv.getIndex().Lookup("JsName"), srv.getIndex().Lookup("TsName"))
 	}
 }
 
@@ -105,19 +121,24 @@ func TestWatchShadowDeleteKeepsHiddenByRemainingStronger(t *testing.T) {
 	var mu sync.Mutex
 	pending := map[string]*time.Timer{}
 	srv.handleWatchEvent(nil, fsnotify.Event{Name: ts, Op: fsnotify.Create}, pending, &mu)
-	settle(fileWatchDebounce)
-	if len(srv.getIndex().Lookup("JsName")) != 0 {
+	if !waitForWatch("foo.ts creation to evict JsName", func() bool {
+		return len(srv.getIndex().Lookup("JsName")) == 0
+	}) {
 		t.Fatal("setup: JsName not evicted by foo.ts creation")
 	}
 	if err := os.Remove(ts); err != nil {
 		t.Fatal(err)
 	}
 	srv.handleWatchEvent(nil, fsnotify.Event{Name: ts, Op: fsnotify.Remove}, pending, &mu)
-	settle(fileWatchDebounce)
+	// Waiting for DtsName proves the delete callback ran: restore
+	// visits the foo.js decision before the foo.d.ts one in the same
+	// loop, so the negative JsName check below is not racing it.
+	if !waitForWatch("foo.ts deletion to restore DtsName", func() bool {
+		return len(srv.getIndex().Lookup("DtsName")) > 0
+	}) {
+		t.Errorf("DtsName not restored after foo.ts deletion: %+v", srv.getIndex().Lookup("DtsName"))
+	}
 	if got := srv.getIndex().Lookup("JsName"); len(got) != 0 {
 		t.Errorf("JsName restored though foo.d.ts still hides it: %+v", got)
-	}
-	if len(srv.getIndex().Lookup("DtsName")) == 0 {
-		t.Error("DtsName not restored after foo.ts deletion")
 	}
 }

@@ -2789,7 +2789,11 @@ func (s *Server) cascadeReport(name, newName string, cascade []bindings.DerivRoo
 		srcs = append(srcs, map[string]any{"kind": r.Kind, "source": at})
 		switch r.Kind {
 		case "sqlc-column":
-			contracts = append(contracts, fmt.Sprintf("renamed DB column %s → %s (%s): the database needs a migration (the code now expects the new name)", name, newName, at))
+			oldCol, newCol := name, newName
+			if r.Table != "" {
+				oldCol, newCol = r.Table+"."+name, r.Table+"."+newName
+			}
+			contracts = append(contracts, fmt.Sprintf("renamed DB column %s → %s (%s): the database needs a migration (the code now expects the new name)", oldCol, newCol, at))
 		case "gat-operation":
 			contracts = append(contracts, fmt.Sprintf("renamed GraphQL operation %s → %s (%s): external clients calling it by name break", name, newName, at))
 		}

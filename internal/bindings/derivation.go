@@ -8,7 +8,11 @@ import "github.com/iodesystems/poly-lsp-mcp/symbols"
 // the set of roots to decide whether a rename touches a derivation graph (and so must
 // resolve a mode) vs a plain symbol.
 type DerivRoot struct {
-	Name   string
-	Kind   string // "gat-operation" | "sqlc-column"
+	Name string
+	Kind string // "gat-operation" | "sqlc-column"
+	// Table is the table a sqlc-column root's column belongs to, so the
+	// cascade report can name it table-qualified. Empty for gat-operation
+	// roots, which have no table concept.
+	Table  string
 	Source symbols.Site
 }

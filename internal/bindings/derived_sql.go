@@ -50,7 +50,7 @@ func (r *Resolver) ApplyDerivedSQL(idx *symbols.Index) []DerivRoot {
 		for _, c := range t.Columns {
 			if c.Name == col && c.DefinedAt.File != "" {
 				idx.InsertDeclared(c.Name, c.DefinedAt.File, "sql", c.DefinedAt.Line, c.DefinedAt.Col)
-				roots = append(roots, DerivRoot{Name: c.Name, Kind: "sqlc-column", Source: symbols.Site{
+				roots = append(roots, DerivRoot{Name: c.Name, Kind: "sqlc-column", Table: tbl, Source: symbols.Site{
 					File: c.DefinedAt.File, Line: c.DefinedAt.Line, Col: c.DefinedAt.Col,
 					Language: "sql", Confidence: symbols.ConfidenceDeclared,
 				}})

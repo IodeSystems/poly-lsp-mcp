@@ -25,13 +25,13 @@ func TestRenameDerivedCascadesByDefault(t *testing.T) {
 	s.request("initialize", map[string]any{})
 	s.notify("notifications/initialized", map[string]any{})
 
-	root := func(kind, rel string) bindings.DerivRoot {
-		return bindings.DerivRoot{Name: "user_id", Kind: kind, Source: symbols.Site{
+	root := func(kind, rel, table string) bindings.DerivRoot {
+		return bindings.DerivRoot{Name: "user_id", Kind: kind, Table: table, Source: symbols.Site{
 			File: filepath.Join(dir, rel), Line: 3, Col: 6, Language: "go", Confidence: symbols.ConfidenceDeclared,
 		}}
 	}
 	// Fan-in: two sources share the name.
-	s.srv.setDerivRoots([]bindings.DerivRoot{root("sqlc-column", "a/a.go"), root("gat-operation", "b/b.go")})
+	s.srv.setDerivRoots([]bindings.DerivRoot{root("sqlc-column", "a/a.go", "account"), root("gat-operation", "b/b.go", "")})
 
 	r := s.callTool("node_edit", map[string]any{"node": "a/a.go#user_id", "rename": "account_id"})
 	if r.IsError {
@@ -58,8 +58,8 @@ func TestRenameDerivedCascadesByDefault(t *testing.T) {
 		t.Errorf("cascade should list both sources; got %v", m.Cascade.Sources)
 	}
 	all := strings.Join(m.Cascade.Contracts, "\n")
-	if !strings.Contains(all, "DB column user_id → account_id") || !strings.Contains(all, "needs a migration") {
-		t.Errorf("sqlc-column cascade should carry the migration note; got %q", all)
+	if !strings.Contains(all, "DB column account.user_id → account.account_id") || !strings.Contains(all, "needs a migration") {
+		t.Errorf("sqlc-column cascade should carry the table-qualified migration note; got %q", all)
 	}
 	if !strings.Contains(all, "GraphQL operation") || !strings.Contains(all, "external clients") {
 		t.Errorf("gat-operation cascade should carry the client-break note; got %q", all)

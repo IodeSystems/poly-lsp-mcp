@@ -251,6 +251,13 @@ func TestWokenChildGetsOpenDocsReplayed(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
+	// Hold the woken child awake: without this, the 500ms idle
+	// window restarts on wake and a second idle stop can fire
+	// before gopls publishes diagnostics for the replayed open.
+	// Interval must stay 100ms so the already-running monitor
+	// ticker picks up the zero IdleStop on its next tick.
+	mgr.SetLifecycle(multiplex.Lifecycle{IdleStop: 0, Interval: 100 * time.Millisecond})
+
 	uri := pathToURI(mainGo)
 	child := mgr.RouteByURI(uri) // wake; OnStart replays didOpen
 	if child == nil {

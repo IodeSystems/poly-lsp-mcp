@@ -418,8 +418,10 @@ func (s *Server) handleWatchEvent(w *fsnotify.Watcher, ev fsnotify.Event, pendin
 		if removed {
 			s.removeFileFromIndex(name)
 			s.notifyChildOfExternalDelete(name)
+			s.restoreUnshadowedSiblings(name)
 		} else {
 			s.watchRefreshFile(name)
+			s.evictShadowedSiblings(name)
 		}
 	})
 	mu.Unlock()
@@ -446,6 +448,39 @@ func (s *Server) watchableFile(path string) bool {
 	// back. A fresh checker: the event may be the sibling's creation.
 	_, shadowed := s.registry.NewShadowChecker().Shadowed(path)
 	return !shadowed
+}
+
+// evictShadowedSiblings drops from the index every lesser-typed sibling
+// a just-created or edited stronger file now hides (foo.ts beside an
+// already-indexed foo.js), closing the child LSPs' opens on them. A
+// fresh checker: the directory listing must see the just-created file.
+func (s *Server) evictShadowedSiblings(path string) {
+	checker := s.registry.NewShadowChecker()
+	if checker == nil {
+		return
+	}
+	for _, sib := range checker.Shadows(path) {
+		s.removeFileFromIndex(sib)
+		s.notifyChildOfExternalDelete(sib)
+	}
+}
+
+// restoreUnshadowedSiblings re-indexes every sibling a just-removed
+// stronger file hid that no remaining stronger sibling still hides
+// (foo.d.ts may still hide foo.js after foo.ts goes), via
+// watchRefreshFile so the child LSP re-opens it. A fresh checker: the
+// directory listing must see the just-removed file gone.
+func (s *Server) restoreUnshadowedSiblings(path string) {
+	checker := s.registry.NewShadowChecker()
+	if checker == nil {
+		return
+	}
+	for _, sib := range checker.Shadows(path) {
+		if _, hidden := checker.Shadowed(sib); hidden {
+			continue
+		}
+		s.watchRefreshFile(sib)
+	}
 }
 
 // watchRefreshFile reads a changed file off disk and refreshes its slice

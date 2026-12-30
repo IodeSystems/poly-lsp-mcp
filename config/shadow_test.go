@@ -41,6 +41,52 @@ func TestShadowDefaults(t *testing.T) {
 	}
 }
 
+func TestShadowShadows(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{
+		"api.ts", "api.js", "api.d.ts",
+		"lib.d.ts", "lib.js",
+		"mod.pyi", "mod.py",
+		"alone.js", "Comp.tsx", "Comp.jsx", "solo.ts",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg, err := Default().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := reg.NewShadowChecker()
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"api.ts", []string{"api.js", "api.d.ts"}},
+		{"lib.d.ts", []string{"lib.js"}},
+		{"mod.pyi", []string{"mod.py"}},
+		{"Comp.tsx", []string{"Comp.jsx"}},
+		{"api.js", nil},
+		{"alone.js", nil},
+		{"solo.ts", nil}, // stronger, but no lesser sibling on disk
+	} {
+		got := c.Shadows(filepath.Join(dir, tc.name))
+		if len(got) != len(tc.want) {
+			t.Errorf("Shadows(%s) = %v, want %v", tc.name, got, tc.want)
+			continue
+		}
+		for i, w := range tc.want {
+			if got[i] != filepath.Join(dir, w) {
+				t.Errorf("Shadows(%s)[%d] = %q, want %q", tc.name, i, got[i], filepath.Join(dir, w))
+			}
+		}
+	}
+	var nilChecker *ShadowChecker
+	if got := nilChecker.Shadows(filepath.Join(dir, "api.ts")); got != nil {
+		t.Errorf("nil checker Shadows = %v, want nil", got)
+	}
+}
+
 // `shadows: []` turns it off; a missing key keeps the defaults.
 func TestShadowsEmptyListDisables(t *testing.T) {
 	cfg := Default()

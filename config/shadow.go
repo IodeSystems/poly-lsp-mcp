@@ -56,6 +56,48 @@ func (r *Registry) NewShadowChecker() *ShadowChecker {
 	return &ShadowChecker{rules: r.shadows, dirs: map[string]map[string]bool{}}
 }
 
+// Shadows returns the lesser-typed siblings path hides — the files with
+// the same stem ending in a Hides suffix of a rule where path's suffix is
+// an Over suffix — that exist on disk, in rule order, deduplicated. It
+// returns nil when path hides nothing (including when path is itself only
+// a hidden, Hides-only suffix such as .js). A fresh checker sees a file
+// just created or deleted; a cached one would not.
+func (c *ShadowChecker) Shadows(path string) []string {
+	if c == nil {
+		return nil
+	}
+	dir, name := filepath.Split(path)
+	lower := strings.ToLower(name)
+	var siblings map[string]bool
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range c.rules {
+		for _, o := range r.Over {
+			if !strings.HasSuffix(lower, "."+o) {
+				continue
+			}
+			stem := name[:len(name)-len(o)-1]
+			if stem == "" {
+				continue
+			}
+			if siblings == nil {
+				siblings = c.list(dir)
+			}
+			for _, h := range r.Hides {
+				cand := stem + "." + h
+				if seen[strings.ToLower(cand)] {
+					continue
+				}
+				seen[strings.ToLower(cand)] = true
+				if siblings[strings.ToLower(cand)] {
+					out = append(out, filepath.Join(dir, cand))
+				}
+			}
+		}
+	}
+	return out
+}
+
 // Shadowed reports whether the file at path is hidden by a stronger sibling,
 // and by which rule.
 func (c *ShadowChecker) Shadowed(path string) (rule string, ok bool) {
